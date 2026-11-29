@@ -1,4 +1,4 @@
-//! Workspace-wide version and updater status in the bottom chrome.
+//! Workspace-wide version and updater status in the header chrome.
 use super::*;
 use crate::updates::{ReleaseStatus, UpdateState};
 
@@ -95,11 +95,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_version_footer(
+    fn render_version_pill(
         &mut self,
         width: f32,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let release = updates::release_status();
         let update = updates::current();
         let (label, action) = status_label(&release, &update, updates::is_source_build());
@@ -152,9 +152,6 @@ impl Workspace {
         div()
             .id("workspace-version")
             .debug_selector(|| "workspace-version".into())
-            .absolute()
-            .right(px(8.0))
-            .bottom(px(3.0))
             .w(px(width - 4.0))
             .h(px(18.0))
             .rounded_full()
@@ -225,6 +222,36 @@ impl Workspace {
                         .child(action),
                 )
             })
+    }
+
+    pub(super) fn render_version_header(
+        &mut self,
+        left: f32,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .absolute()
+            .left(px(left))
+            .top_0()
+            .w(px(width))
+            .h(px(height))
+            .flex()
+            .items_center()
+            .child(self.render_version_pill(width, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn render_version_footer(
+        &mut self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        self.render_version_pill(width, cx)
+            .absolute()
+            .right(px(8.0))
+            .bottom(px(3.0))
             .into_any_element()
     }
 }
@@ -344,7 +371,7 @@ mod tests {
         );
     }
     #[gpui::test]
-    fn workspace_version_lives_in_footer_and_update_button_runs_platform_action(
+    fn workspace_version_lives_in_header_and_update_button_runs_platform_action(
         cx: &mut gpui::TestAppContext,
     ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -374,13 +401,14 @@ mod tests {
         draw(vcx);
         let header = vcx
             .debug_bounds("workspace-version")
-            .expect("version in footer");
-        assert!(header.origin.y > px(700.));
+            .expect("version in header");
+        assert!(header.origin.y < px(60.));
         assert_eq!(header.size.height, px(18.0));
         assert!(header.size.width < px(132.0), "idle version stays compact");
         let fps = vcx.debug_bounds("fps-counter").unwrap();
         let build = vcx.debug_bounds("workspace-build").unwrap();
-        assert!(header.top() > fps.bottom());
+        assert!(header.left() >= fps.right());
+        assert!((header.center().y - fps.center().y).abs() < px(1.0));
         assert!(build.size.height <= px(16.0));
         assert!(build.top() >= header.top() && build.bottom() <= header.bottom());
         assert!(vcx.debug_bounds("workspace-version-status").is_none());

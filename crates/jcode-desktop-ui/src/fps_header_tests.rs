@@ -70,15 +70,15 @@ fn fps_and_new_session_share_the_tab_row_without_a_top_header(cx: &mut gpui::Tes
                         "width={width}, sidebar={sidebar}, minimap={minimap}"
                     );
                     if let Some(version) = vcx.debug_bounds("workspace-version") {
-                        assert!(version.top() >= canvas.bottom());
-                        assert!(version.right() <= body.right());
+                        assert!(version.left() >= counter.right());
+                        assert!(version.right() <= tabs.left());
+                        assert!((version.center().y - counter.center().y).abs() < px(1.0));
                         assert_eq!(version.size.height, px(18.0));
                         let build = vcx.debug_bounds("workspace-build").unwrap();
                         assert!(
                             build.size.height <= px(16.0),
                             "version must stay on one line"
                         );
-                        assert!(version.top() > counter.bottom());
                     }
                     if sidebar && !responsive::is_compact(width) {
                         assert_eq!(vcx.debug_bounds("sidebar").unwrap().top(), body.top());

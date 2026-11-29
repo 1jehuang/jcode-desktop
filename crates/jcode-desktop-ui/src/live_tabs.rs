@@ -37,9 +37,14 @@ pub(super) fn minimap_fits_header(canvas_width: f32) -> bool {
             + 64.0
 }
 
-/// Build metadata lives at the bottom, leaving the header to navigation.
-pub(super) fn version_header_width(_tab_budget: f32) -> f32 {
-    0.0
+/// Show the build version pill beside the FPS readout when the tab row has room.
+pub(super) fn version_header_width(tab_budget: f32) -> f32 {
+    let width = version::pill_width() + 4.0;
+    if tab_budget >= width + 160.0 {
+        width
+    } else {
+        0.0
+    }
 }
 
 fn group_label_width(available: f32, group_count: usize) -> f32 {
@@ -826,7 +831,6 @@ impl Workspace {
             // swallow the hover and clicks meant for the neighbours it covers,
             // and a slot that never moves under the pointer cannot flicker.
             let (slot_left, slot_width) = resting_slots[position];
-            let slot_padding = (slot_width / 12.0).min(6.0);
             if let Some(index) = index {
                 let x = slot_left + slot_width / 2.0;
                 self.live_tabs.hit_targets.push((index, x));
@@ -986,15 +990,17 @@ impl Workspace {
                     .cursor_pointer()
                     // Actions float over the faded end of the title on hover,
                     // so they never reserve width the title could be using.
-                    // They live in the slot so they are always reachable
-                    // without crossing a neighbour's slot.
+                    // Track the rendered tab's current right edge and height so
+                    // the buttons stay attached when a tab pops out or resizes.
                     .when(show_actions, |el| {
+                        let tab_right = (exposed_left + visible).min(current.left + current.width);
+                        let slot_right = slot_left + slot_width;
                         el.child(
                             div()
                                 .absolute()
-                                .top(px(2.0))
-                                .bottom(px(2.0))
-                                .right(px(slot_padding + 2.0))
+                                .bottom(px(1.0))
+                                .h(px((current.height - 2.0).max(0.0)))
+                                .right(px(slot_right - tab_right + padding + 2.0))
                                 .flex()
                                 .items_center()
                                 .opacity(if hot { 1.0 } else { 0.0 })
@@ -1028,11 +1034,6 @@ impl Workspace {
                                 cx.notify();
                             }
                         }))
-                    })
-                    .tooltip({
-                        let title: gpui::SharedString =
-                            format!("Workspace {} · {title}", row + 1).into();
-                        move |_, cx| cx.new(|_| TabTooltip(title.clone())).into()
                     })
                     .when_some(index, |el, index| {
                         el.on_mouse_down(
@@ -1123,13 +1124,13 @@ impl Workspace {
             .h(px(FOLDER_CONTENT_INSET))
             .map(|el| {
                 if menu_button {
-                    el.child(self.render_compact_menu_button(version_width, cx))
+                    el.child(self.render_compact_menu_button(0.0, cx))
                 } else {
                     el.child(
                         div()
                             .debug_selector(|| "fps-counter-slot".into())
                             .absolute()
-                            .left(px(version_width))
+                            .left_0()
                             .top_0()
                             .w(px(TAB_STATUS_WIDTH))
                             .h(px(TAB_HEIGHT))
@@ -1146,6 +1147,9 @@ impl Workspace {
                             ),
                     )
                 }
+            })
+            .when(version_width > 0.0, |el| {
+                el.child(self.render_version_header(status_width, version_width, TAB_HEIGHT, cx))
             })
             .child(tabs)
             .children(coach_chip)

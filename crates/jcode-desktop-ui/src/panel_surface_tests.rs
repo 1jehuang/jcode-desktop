@@ -2,6 +2,61 @@
 use super::*;
 
 #[gpui::test]
+fn resizing_after_initial_render_reflows_panel_and_docked_composer(cx: &mut gpui::TestAppContext) {
+    let (_workspace, vcx) = cx.add_window_view(|_, cx| {
+        let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
+        workspace.show_sidebar = false;
+        workspace.push_test_panel("Resize conversation", cx);
+        let slot = &mut workspace.slots[0];
+        slot.width_fraction = 1.0;
+        slot.animated_width =
+            AnimatedValue::new(1.0, transition::policy(Transition::PanelWidth).duration);
+        slot.panel
+            .update(cx, |panel, cx| panel.test_settled_conversation(40, cx));
+        workspace
+    });
+    vcx.update(|_, cx| cx.set_reduce_motion(true));
+    let handle = vcx.update(|window, _| window.window_handle());
+
+    // Paint the smaller viewport first so cached entity layouts already exist.
+    // A resize must invalidate them without an explicit window.refresh(), panel
+    // mutation, focus change, or other unrelated notification rescuing the frame.
+    let mut initial: Option<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)> = None;
+    for (width, height) in [(1440., 900.), (2880., 1800.), (1440., 900.)] {
+        vcx.simulate_window_resize(handle, gpui::size(px(width), px(height)));
+        vcx.run_until_parked();
+
+        let canvas = vcx.debug_bounds("workspace-canvas").unwrap();
+        let panel = vcx.debug_bounds("panel-0").unwrap();
+        let composer = vcx.debug_bounds("composer-dock").unwrap();
+        assert_eq!(canvas.right(), px(width - FOLDER_RIGHT_MARGIN));
+        assert_eq!(canvas.bottom(), px(height));
+        assert_eq!(panel.bottom(), canvas.bottom() - px(STRIP_PADDING_Y));
+        assert!(
+            (panel.size.width - canvas.size.width).abs() < px(2.),
+            "{width}x{height}: panel must fill the resized canvas: {panel:?} vs {canvas:?}"
+        );
+        assert!(
+            composer.left() >= panel.left() && composer.right() <= panel.right(),
+            "{width}x{height}: composer must remain inside its resized panel"
+        );
+        let bottom_gap = panel.bottom() - composer.bottom();
+        assert!(
+            bottom_gap >= px(0.) && bottom_gap < px(100.),
+            "{width}x{height}: composer must stay docked at the new bottom: {composer:?} vs {panel:?}"
+        );
+        if let Some((initial_panel, initial_composer)) = initial {
+            if height == 1800. {
+                assert!(panel.size.width > initial_panel.size.width + px(1000.));
+                assert!(composer.bottom() > initial_composer.bottom() + px(800.));
+            }
+        } else {
+            initial = Some((panel, composer));
+        }
+    }
+}
+
+#[gpui::test]
 fn folder_panels_share_a_level_body_without_individual_tabs(cx: &mut gpui::TestAppContext) {
     cx.update(crate::bind_workspace_keys);
     let (workspace, vcx) = cx.add_window_view(|_, cx| {

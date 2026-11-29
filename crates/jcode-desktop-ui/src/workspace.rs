@@ -44,6 +44,9 @@ mod publish_panel;
 #[path = "workspace_switch_directory.rs"]
 mod switch_directory;
 
+#[path = "workspace_session_heal.rs"]
+mod session_heal;
+
 #[path = "workspace_responsive.rs"]
 mod responsive;
 
@@ -246,7 +249,6 @@ const STRIP_PADDING_TOP: f32 = 6.0;
 /// Reserve a dedicated top row for the live-session folder tabs.
 const FOLDER_CONTENT_INSET: f32 = 32.0;
 /// Shared bottom metadata stays outside transcript and composer hit targets.
-const WORKSPACE_FOOTER_HEIGHT: f32 = 24.0;
 /// The session sheet sits flush against the sidebar and the window's right edge.
 const FOLDER_CONNECTOR_WIDTH: f32 = 0.0;
 const FOLDER_RIGHT_MARGIN: f32 = 0.0;
@@ -2558,6 +2560,9 @@ impl Workspace {
                         break;
                     }
                 }
+            }
+            Update::SessionMissing { session_id, .. } => {
+                self.heal_missing_session(&session_id, cx);
             }
             Update::SessionConnected { session_id } => {
                 self.set_cloud_transport_connected(&session_id, true);
@@ -8612,7 +8617,7 @@ impl Render for Workspace {
         let content_top_inset = content_top_inset(self.show_sidebar && !compact, fullscreen);
         // Reserve the shared version footer outside the session canvas.
         let viewport_h =
-            (f32::from(viewport.height) - content_top_inset - WORKSPACE_FOOTER_HEIGHT).max(0.0);
+            (f32::from(viewport.height) - content_top_inset).max(0.0);
 
         let now = Instant::now();
         let overview_was_animating = self.overview_progress.is_animating();
@@ -8881,7 +8886,6 @@ impl Render for Workspace {
             .child(
                 div()
                     .debug_selector(|| "workspace-body".into())
-                    .pb(px(WORKSPACE_FOOTER_HEIGHT))
                     .relative()
                     .w_full()
                     .flex_1()
@@ -8952,7 +8956,6 @@ impl Render for Workspace {
                     root.child(self.render_compact_sidebar_overlay(fullscreen, drawer_progress, cx))
                 },
             )
-            .child(self.render_version_footer(version::pill_width(), cx))
             .when_some(performance, |root, performance| root.child(performance))
             .when(hints_progress > 0.0, |root| {
                 root.child(self.render_hints_overlay(hints_progress, cx))
