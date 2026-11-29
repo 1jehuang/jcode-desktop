@@ -67,6 +67,10 @@ struct Sample {
     animation_present_count: u64,
     animation_present_mean_ms: Option<f64>,
     animation_present_p95_ms: Option<f64>,
+    animation_present_max_ms: Option<f64>,
+    /// Estimated missed refresh opportunities between consecutive animation frames.
+    /// This is not a compositor-reported dropped-buffer counter.
+    animation_missed_120hz_slots: u64,
     input_frame_count: u64,
     input_p95_ms: Option<f64>,
     input_max_ms: Option<f64>,
@@ -114,6 +118,14 @@ fn delta(
         animation_present_mean_ms: (!present.is_empty()).then(|| present.mean() / 1_000_000.0),
         animation_present_p95_ms: (!present.is_empty())
             .then(|| ms(present.value_at_quantile(0.95))),
+        animation_present_max_ms: (!present.is_empty()).then(|| ms(present.max())),
+        animation_missed_120hz_slots: present
+            .iter_recorded()
+            .map(|bin| {
+                let slots = (ms(bin.value_iterated_to()) * 0.12).round() as u64;
+                slots.saturating_sub(1) * bin.count_since_last_iteration()
+            })
+            .sum(),
         input_frame_count: input.len(),
         input_p95_ms: (!input.is_empty()).then(|| ms(input.value_at_quantile(0.95))),
         input_max_ms: (!input.is_empty()).then(|| ms(input.max())),
@@ -315,6 +327,8 @@ mod tests {
         assert!((sample.draw_mean_ms.unwrap() - 2.0).abs() < 0.01);
         assert!((sample.animation_present_mean_ms.unwrap() - 12.5).abs() < 0.01);
         assert_eq!(sample.animation_present_count, 2);
+        assert_eq!(sample.animation_missed_120hz_slots, 1);
+        assert!((sample.animation_present_max_ms.unwrap() - 16.667).abs() < 0.02);
         assert!(sample.input_max_ms.unwrap() < 8.01);
         assert_eq!(sample.mid_draw_inputs, 2);
         assert_eq!(sample.ui_wake_lag_ms, 3.0);

@@ -10,6 +10,7 @@ retention on and off, repeated, and reports medians.
 Results compare builds and settings on one machine, not presentation on the
 user's physical display. No daemon, credentials or input to the user's display.
 
+    python3 scripts/perf-suite.py target/perf/loaded-navigation --loaded-navigation-gate
     python3 scripts/perf-suite.py target/perf/run1
     python3 scripts/perf-suite.py target/perf/run2 --baseline target/perf/run1/summary.json
     python3 scripts/perf-suite.py target/perf/stacks --cpu-stacks --scenario navigate
@@ -60,6 +61,8 @@ def scenario_keys(name, rng):
         return []
     if name == 'spawn-close':
         return [(NEW, settle)] * 6 + [(CLOSE, settle)] * 6
+    if name in ('horizontal', 'loaded-horizontal'):
+        return [(FOCUS['right'], 0.20)] * 5 + [(FOCUS['left'], 0.20)] * 5
     if name == 'navigate':
         keys = []
         for _ in range(3):
@@ -101,6 +104,50 @@ SCENARIOS = ('idle', 'spawn-close', 'navigate', 'rearrange', 'overview', 'stress
 SETUP = {'navigate': 'rows', 'rearrange': 'rows', 'stress': 'rows'}
 
 
+def loaded_row(nav):
+    rows = [row for row in nav['rows'] if row['panels']]
+    if len(rows) != 1 or rows[0]['row'] != nav['active_row'] or nav['overview']:
+        raise RuntimeError('loaded gate requires one active horizontal strip')
+    panels = rows[0]['panels']
+    if (len(panels) != 6 or len({p['id'] for p in panels}) != 6 or
+            any(p['width'] != 0.5 or p['history_items'] != 10_000 for p in panels)):
+        raise RuntimeError('loaded gate requires six distinct half-width panels with 10,000 actual items each')
+    return rows[0]
+
+
+def loaded_display(outputs, diagnostics):
+    active = [o for o in outputs if o['active']]
+    if (len(active) != 1 or active[0]['name'] != 'HEADLESS-1' or
+            active[0]['current_mode']['refresh'] != 120_000 or
+            'desktop graphics: GpuSpecs { is_software_emulated: false,' not in diagnostics):
+        raise RuntimeError('loaded gate requires a confirmed hardware GPU and private 120 Hz output')
+
+
+def loaded_gate_errors(result):
+    # Apply independently to every run. FPS covers consecutive animation
+    # presents, not idle time or physical scanout. Coverage rejects near-idle runs.
+    errors = []
+    def require(condition, message):
+        if not condition:
+            errors.append(message)
+    require(result['animation_fps'] is not None and result['animation_fps'] >= 119, 'animation FPS < 119')
+    require(result['animation_frames'] >= 60 * result['requested_seconds'], 'insufficient animation coverage')
+    require(result['seconds'] >= .85 * result['requested_seconds'], 'insufficient capture coverage')
+    require(result['animation_p95_max_ms'] is not None and result['animation_p95_max_ms'] <= 10,
+            'worst interval p95 > 10 ms or missing')
+    require(result['animation_max_ms'] is not None and result['animation_max_ms'] <= 12.5,
+            'worst animation interval > 12.5 ms or missing')
+    require(result['animation_missed_120hz_slots'] == 0, 'estimated missed 120 Hz refresh slots nonzero or missing')
+    require(result['actual_left_px'] >= result['canvas_width'] / 2 > 0 and
+            result['actual_right_px'] >= result['canvas_width'] / 2,
+            'actual camera did not travel at least half a canvas width in each direction')
+    require(result['sampler_count'] == 1 and result['active_capture'],
+            'overlapping samplers or inactive measurement window')
+    require(min(result['pan_left'], result['pan_right']) >= 2 and result['focused_panels'] == 6,
+            'did not traverse all six panels and pan multiple times in both directions')
+    return errors
+
+
 def summarize(frames, before, after):
     """FPS and frame cost over the frames sampled between `before` and `after`."""
     seconds = sum(f['interval_ms'] for f in frames) / 1000
@@ -128,6 +175,10 @@ def summarize(frames, before, after):
         # time between animations is not counted as a slow frame.
         animation_fps=1000 / present_mean if present_mean else None,
         animation_frames=presents,
+        animation_p95_max_ms=maximum('animation_present_p95_ms'),
+        animation_max_ms=maximum('animation_present_max_ms'),
+        animation_missed_120hz_slots=(sum(f['animation_missed_120hz_slots'] for f in frames)
+                                      if all('animation_missed_120hz_slots' in f for f in frames) else None),
         draw_mean_ms=mean(weighted),
         draw_p95_max_ms=maximum('draw_p95_ms'),
         draw_max_ms=maximum('draw_max_ms'),
@@ -472,8 +523,19 @@ class App:
 
     def measure(self, capture, keys, seconds, profile_to=None):
         """Plays `keys` in a loop for `seconds` while sampling frame timing."""
+        is_loaded = capture == 'loadedhorizontal'
+        pan_left = pan_right = 0
+        last_camera = last_actual = None
+        actual_left_px = actual_right_px = 0.0
+        focused_panels = set()
+        if is_loaded:
+            loaded_display(json.loads((self.root / 'outputs.json').read_text()),
+                           (self.root / 'logs/jcode-desktop/jcode-desktop.log').read_text())
+            fixture_nav = self.navigation() or {'rows': []}
+            fixture_row = loaded_row(fixture_nav)
         input_lead = 0.25 if self.display == 'wayland' else 0
-        schedule = self._schedule(keys, max(0, seconds - input_lead))
+        # Let the last pan finish within complete profile windows, not after sampling stops.
+        schedule = self._schedule(keys, max(0, seconds - input_lead - (0.35 if is_loaded else 0)))
         control = self.root / 'runtime/jcode-desktop-profile.json'
         control.write_text(json.dumps(dict(capture_id=capture,
                                            until_unix_ms=int((time.time() + seconds + 4) * 1000))))
@@ -519,6 +581,20 @@ class App:
                     next_at = time.monotonic() + pause
                 nav = self.navigation()
                 if nav:
+                    if is_loaded:
+                        row = loaded_row(nav)
+                        if nav['focused_slot'] in {p['slot'] for p in row['panels']}:
+                            focused_panels.add(nav['focused_slot'])
+                        actual = row['camera']
+                        if last_actual is not None:
+                            actual_left_px += max(0, last_actual - actual)
+                            actual_right_px += max(0, actual - last_actual)
+                        last_actual = actual
+                        camera = row['camera_target']
+                        if last_camera is not None and abs(camera - last_camera) > 1:
+                            pan_left += camera < last_camera
+                            pan_right += camera > last_camera
+                        last_camera = camera
                     states.add((nav['active_row'], nav['focused_slot'], nav['overview'],
                                 sum(len(row['panels']) for row in nav['rows'])))
                     cameras.add(tuple(round(row.get('camera_target', row.get('camera', 0)), 2)
@@ -568,7 +644,15 @@ class App:
                       timing_comparable=not (cpu_stacks or profile_to),
                       sampling_overhead='included, not calibrated' if cpu_stacks or profile_to else None,
                       profile_includes_warmup=bool(profile_to))
-        if keys and len(states) < 2:
+        if is_loaded:
+            result.update(actual_left_px=actual_left_px, actual_right_px=actual_right_px,
+                          canvas_width=fixture_nav['canvas_width'],
+                          sampler_count=len({(f['window'], f['sampler_id']) for f in frames}),
+                          active_capture=all(f['window_active'] for f in frames),
+                          pan_left=pan_left, pan_right=pan_right, focused_panels=len(focused_panels),
+                          history_items=[p['history_items'] for p in fixture_row['panels']])
+            result['gate_errors'] = loaded_gate_errors(result)
+        if keys and len(states) < 2 and not is_loaded:
             raise RuntimeError(f'{capture}: shortcuts did not change the workspace; see {self.root}')
         if capture == 'navigate' and getattr(self, 'expect_camera', False) and len(cameras) < 2:
             raise RuntimeError(f'{capture}: wide panels did not exercise camera pans; see {self.root}')
@@ -611,9 +695,11 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('output', type=Path)
     parser.add_argument('--binary', type=Path, default=Path('target/release/jcode-desktop'))
-    parser.add_argument('--scenario', choices=SCENARIOS, action='append',
-                        help='repeatable; default runs every scenario')
-    parser.add_argument('--retention', choices=('on', 'off', 'both'), default='both')
+    parser.add_argument('--scenario', choices=(*SCENARIOS, 'horizontal'), action='append',
+                        help='repeatable; horizontal replays the loaded gate trace without enforcing its thresholds')
+    parser.add_argument('--loaded-navigation-gate', action='store_true',
+                        help='gate every unprofiled private 120 Hz hardware run: six half-width 10k-item panels, horizontal only')
+    parser.add_argument('--retention', choices=('on', 'off', 'both'))
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--seconds', type=float, default=8)
     parser.add_argument('--panels', type=int, choices=range(2, 7), default=3)
@@ -641,6 +727,12 @@ def parse_args(argv=None):
     parser.add_argument('--cpu-frequency', type=int, default=100,
                         help='gperftools CPU samples/second, 1..1000 (default: 100)')
     args = parser.parse_args(argv)
+    args.retention = args.retention or ('on' if args.loaded_navigation_gate else 'both')
+    if args.loaded_navigation_gate:
+        if args.scenario or args.profile or args.cpu_stacks or args.layout_mode != 'normal':
+            parser.error('loaded gate requires an exclusive unprofiled horizontal scenario in normal layout')
+        args.scenario, args.display = ['loaded-horizontal'], 'wayland'
+        args.panels, args.panel_width, args.transcript = 6, 0.5, 'long-history'
     if not math.isfinite(args.seconds) or args.seconds < 3 or args.repeats < 1:
         parser.error('need at least 3 seconds and one repeat')
     if not 1 <= args.cpu_frequency <= 1000:
@@ -715,6 +807,13 @@ def main():
                               f'p95max={result["draw_p95_max_ms"] or 0:6.2f}ms '
                               f'ui={result["main_thread_cpu_percent"] or 0:5.1f}% all={result["cpu_percent"]:5.1f}% actions={result["actions"]}',
                               flush=True)
+                        if args.loaded_navigation_gate:
+                            print(f'  active animation: {result["animation_frames"]} intervals, '
+                                  f'worst-window p95={result["animation_p95_max_ms"]} ms, '
+                                  f'max={result["animation_max_ms"]} ms, '
+                                  f'estimated missed 120 Hz slots={result["animation_missed_120hz_slots"]}, '
+                                  f'pans L/R={result["pan_left"]}/{result["pan_right"]}, '
+                                  f'gate={"FAIL" if result["gate_errors"] else "PASS"}', flush=True)
                         time.sleep(1)
                 finally:
                     app.close()
@@ -744,6 +843,11 @@ def main():
         profile.print_view_totals(first.get('views') or {}, first['seconds'] or 1)
         profile.print_cause_totals(first.get('causes') or {}, first['seconds'] or 1)
 
+    gate_failures = [f'{key} run {i}: {error}' for key, results in runs.items()
+                     for i, run in enumerate(results, 1) for error in run.get('gate_errors', [])]
+    if gate_failures:
+        print('\nLoaded navigation gate failed:\n' + '\n'.join(gate_failures))
+        return 1
     if args.baseline:
         baseline = json.loads(args.baseline.read_text())
         if not meta['timing_comparable'] or any(

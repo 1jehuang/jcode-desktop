@@ -19,6 +19,51 @@ def frame(draws=0, draw_ms=2.0, presents=0, present_ms=16.0):
 
 
 class PerfSuiteTests(unittest.TestCase):
+    def test_loaded_gate_is_opt_in_and_horizontal_only(self):
+        args = suite.parse_args(['out', '--loaded-navigation-gate'])
+        self.assertEqual((args.panels, args.panel_width, args.transcript, args.display, args.retention),
+                         (6, .5, 'long-history', 'wayland', 'on'))
+        name, = args.scenario
+        self.assertNotIn(name, suite.SCENARIOS)
+        self.assertNotIn(name, suite.SETUP)
+        self.assertEqual([key for key, _ in suite.scenario_keys(name, None)],
+                         [suite.FOCUS['right']] * 5 + [suite.FOCUS['left']] * 5)
+
+    def test_loaded_gate_rejects_nominal_fixture_with_one_empty_panel(self):
+        row = dict(row=0, panels=[dict(id=i, width=.5, history_items=10_000) for i in range(6)])
+        nav = dict(active_row=0, overview=False, rows=[row, dict(row=1, panels=[])])
+        self.assertIs(suite.loaded_row(nav), row)
+        row['panels'][5]['history_items'] = 0
+        with self.assertRaises(RuntimeError):
+            suite.loaded_row(nav)
+        nav['rows'][1]['panels'].append(row['panels'].pop())
+        with self.assertRaises(RuntimeError):
+            suite.loaded_row(nav)
+
+    def test_loaded_gate_validates_active_output_and_app_gpu(self):
+        gpu = 'desktop graphics: GpuSpecs { is_software_emulated: false,'
+        output = dict(active=True, name='HEADLESS-1', current_mode={'refresh': 120000})
+        suite.loaded_display([output], gpu)
+        with self.assertRaises(RuntimeError):
+            suite.loaded_display([output], gpu.replace('false', 'true'))
+        output['current_mode']['refresh'] = 60000
+        with self.assertRaises(RuntimeError):
+            suite.loaded_display([output], gpu)
+
+    def test_loaded_run_fails_on_idle_missing_telemetry_tail_and_motion(self):
+        good = dict(animation_fps=120, animation_frames=800, requested_seconds=8, seconds=7.9,
+                    animation_p95_max_ms=9, animation_max_ms=11, animation_missed_120hz_slots=0,
+                    sampler_count=1, active_capture=True, pan_left=3, pan_right=4, focused_panels=6,
+                    actual_left_px=1600, actual_right_px=2000, canvas_width=1500)
+        self.assertEqual(suite.loaded_gate_errors(good), [])
+        for field, bad in [('animation_fps', None), ('animation_fps', 118), ('animation_frames', 15),
+                           ('animation_p95_max_ms', 11), ('animation_max_ms', 17), ('seconds', 1),
+                           ('animation_missed_120hz_slots', None), ('animation_missed_120hz_slots', 1),
+                           ('active_capture', False), ('sampler_count', 2), ('pan_left', 1),
+                           ('pan_right', 1), ('focused_panels', 5), ('actual_left_px', 0)]:
+            with self.subTest(field=field, bad=bad):
+                self.assertTrue(suite.loaded_gate_errors(good | {field: bad}))
+
     def test_every_scenario_has_keys_except_idle(self):
         for name in suite.SCENARIOS:
             keys = suite.scenario_keys(name, random.Random(1))
