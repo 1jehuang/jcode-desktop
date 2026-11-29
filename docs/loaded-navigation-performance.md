@@ -44,3 +44,7 @@ Three further 30-second repeats used `3f46cf8` as the control. An experimental r
 | --- | --- | --- | --- | --- |
 | Control | 121.2 / 122.1 / 124.5 | 4.10 / 3.99 / 3.82 | 74 / 60 / 5 | 20.97 / 37.85 / 16.97 |
 | Experimental | 118.6 / 118.8 / 121.5 | 4.52 / 4.52 / 4.09 | 126 / 106 / 74 | 18.20 / 17.73 / 16.45 |
+
+A separate engine candidate (`eac4f8a`) cached glyph raster bounds per window without retaining atlas tiles. With the same Desktop source and workload, it measured **120.7 / 116.3 / 126.2 active FPS**, **82 / 118 / 2 estimated missed slots**, and worst intervals of **22.76 / 31.95 / 24.40 ms**. None passed, so Desktop did not adopt the engine pin.
+
+A fixture-only allocator trial also illustrated why the gate has two tail checks: one 30-second run had zero estimated missed slots but a worst-window p95 of 12.47 ms, above the 10 ms limit. Its other two runs missed 76 and 57 slots. No production allocator change was made.
