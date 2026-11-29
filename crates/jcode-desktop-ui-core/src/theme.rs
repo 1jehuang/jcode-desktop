@@ -231,11 +231,11 @@ impl Theme {
         Self {
             BG: rgb_c(0x1c1a18),
             CANVAS_DOT: rgba_c(0xe4ddd30a),
-            PANEL_BG: rgb_c(0x25221f),
+            PANEL_BG: rgb_c(0x272420),
             PANEL_BORDER: rgb_c(0x403a34),
             PANEL_BORDER_FOCUS: rgb_c(0x87796b),
             PANEL_BORDER_IDLE: rgba_c(0x00000000),
-            HEADER_BG: rgb_c(0x302b27),
+            HEADER_BG: rgb_c(0x1c1a18),
             TEXT: rgb_c(0xe4ddd3),
             TEXT_DIM: rgb_c(0xa79d91),
             TEXT_USER: rgb_c(0xeee7de),
@@ -615,7 +615,7 @@ fn raw_themes() -> [Theme; ThemePreset::ALL.len()] {
     let mut studio = warm.clone();
     studio.BG = rgb_c(0x211914);
     studio.PANEL_BG = rgb_c(0x2d231d);
-    studio.HEADER_BG = rgb_c(0x392b23);
+    studio.HEADER_BG = rgb_c(0x211914);
     studio.ACCENT = rgb_c(0xd29a6a);
     studio.ACCENT_DIM = rgba_c(0xd29a6a24);
     studio.USER_ACCENT = rgb_c(0xe0ad7f);
@@ -624,8 +624,8 @@ fn raw_themes() -> [Theme; ThemePreset::ALL.len()] {
     studio.SELECTION = rgba_c(0xb66f4380);
     let mut dark = warm.clone();
     dark.BG = rgb_c(0x151719);
-    dark.PANEL_BG = rgb_c(0x1d2023);
-    dark.HEADER_BG = rgb_c(0x262a2e);
+    dark.PANEL_BG = rgb_c(0x202428);
+    dark.HEADER_BG = rgb_c(0x151719);
     dark.PANEL_BORDER = rgb_c(0x353a40);
     dark.PANEL_BORDER_FOCUS = rgb_c(0x76818c);
     dark.TEXT = rgb_c(0xe2e5e9);

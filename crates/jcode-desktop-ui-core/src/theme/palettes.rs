@@ -22,6 +22,11 @@ pub(super) struct Palette {
 impl Palette {
     pub(super) fn theme(&self) -> Theme {
         let alpha = |color: u32, opacity: u32| rgba_c((color << 8) | opacity);
+        let header_bg = if self.bg < self.panel && self.panel < self.raised {
+            self.bg
+        } else {
+            self.raised
+        };
         Theme {
             BG: rgb_c(self.bg),
             CANVAS_DOT: alpha(self.text, 0x0a),
@@ -29,7 +34,7 @@ impl Palette {
             PANEL_BORDER: rgb_c(self.border),
             PANEL_BORDER_FOCUS: rgb_c(self.accent),
             PANEL_BORDER_IDLE: rgba_c(0),
-            HEADER_BG: rgb_c(self.raised),
+            HEADER_BG: rgb_c(header_bg),
             TEXT: rgb_c(self.text),
             TEXT_DIM: rgb_c(self.muted),
             TEXT_USER: rgb_c(self.text),

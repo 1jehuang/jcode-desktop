@@ -4795,6 +4795,17 @@ impl Workspace {
                         .size_full()
                         .child(slot.panel.clone())
                         .into_any_element()
+                })
+                .when(focused, |el| {
+                    el.child(
+                        div()
+                            .debug_selector(|| "panel-focus-ring".into())
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(CORNER_RADIUS))
+                            .border_2()
+                            .border_color(Theme::global().PANEL_BORDER_FOCUS),
+                    )
                 });
             if focused {
                 active_surface = Some(surface);
