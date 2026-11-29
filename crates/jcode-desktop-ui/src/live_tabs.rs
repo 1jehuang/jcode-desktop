@@ -47,11 +47,13 @@ fn group_label_width(available: f32, group_count: usize) -> f32 {
 }
 
 /// Center one workspace's floating stack independently of the panel camera. Selection adds
-/// only a 12px width accent and a 4px lift, so the panels do the large slide.
+/// a 12px width accent and a 4px lift, while other on-screen tabs get half that lift/accent,
+/// so the panels do the large slide.
 #[derive(Clone, Copy, Debug)]
 struct TabLayout {
     start: f32,
     active_width: f32,
+    visible_width: f32,
     inactive_width: f32,
     step: f32,
     right_step: f32,
@@ -85,7 +87,17 @@ impl TabLayout {
     /// Keep each workspace together, with the active workspace taking priority.
     /// `rows` is in workspace/session navigation order, including an empty
     /// active workspace's placeholder. Geometry never changes that order.
+    #[cfg(test)]
     fn grouped(available: f32, rows: &[usize], selected: usize) -> Vec<TabGeometry> {
+        Self::grouped_visible(available, rows, selected, &vec![false; rows.len()])
+    }
+
+    fn grouped_visible(
+        available: f32,
+        rows: &[usize],
+        selected: usize,
+        visible: &[bool],
+    ) -> Vec<TabGeometry> {
         if rows.is_empty() {
             return Vec::new();
         }
@@ -120,8 +132,16 @@ impl TabLayout {
         let compact_budget = compact_total.min(content * 0.35);
         let active = &groups[active_group];
         let active_layout = Self::new(content - compact_budget, active.len());
-        let active_used =
-            active_layout.active_width + active_layout.step * (active.len() - 1) as f32;
+        let active_visible = &visible[active.clone()];
+        let active_tabs = active_layout.group_geometry(
+            content - compact_budget,
+            selected - active.start,
+            active_visible,
+        );
+        let active_start = active_tabs.first().map_or(0.0, |tab| tab.left);
+        let active_used = active_tabs
+            .last()
+            .map_or(0.0, |tab| tab.left + tab.width - active_start);
         let used = active_used + compact_budget + gap * (groups.len() - 1) as f32 + labels_width;
         let mut left = ((available - used) / 2.0).max(0.0);
         let mut tabs = Vec::with_capacity(rows.len());
@@ -133,9 +153,8 @@ impl TabLayout {
                 compact_budget * compact_ideal(group.len()) / compact_total
             };
             if group_index == active_group {
-                for position in 0..group.len() {
-                    let mut tab = active_layout.geometry(position, selected - group.start);
-                    tab.left += left - active_layout.start;
+                for mut tab in active_tabs.iter().copied() {
+                    tab.left += left - active_start;
                     tabs.push(tab);
                 }
             } else {
@@ -173,6 +192,7 @@ impl TabLayout {
         }
         .floor();
         let inactive_width = (active_width - 12.0).max(active_width * 0.9).floor();
+        let visible_width = ((active_width + inactive_width) / 2.0).floor();
         let step = if count == 1 {
             0.0
         } else {
@@ -184,10 +204,78 @@ impl TabLayout {
         Self {
             start: (available - used) / 2.0,
             active_width,
+            visible_width,
             inactive_width,
             step,
             right_step: step,
         }
+    }
+
+    fn group_geometry(self, available: f32, selected: usize, visible: &[bool]) -> Vec<TabGeometry> {
+        let count = visible.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let available = available.max(0.0);
+        let widths: Vec<f32> = (0..count)
+            .map(|position| {
+                if position == selected {
+                    self.active_width
+                } else if visible[position] {
+                    self.visible_width
+                } else {
+                    self.inactive_width
+                }
+            })
+            .collect();
+        let heights: Vec<f32> = (0..count)
+            .map(|position| {
+                if position == selected {
+                    TAB_HEIGHT
+                } else if visible[position] {
+                    TAB_HEIGHT - 2.0
+                } else {
+                    TAB_HEIGHT - 4.0
+                }
+            })
+            .collect();
+        let uncrowded_used: f32 =
+            widths.iter().sum::<f32>() + TAB_GAP * count.saturating_sub(1) as f32;
+        if uncrowded_used <= available {
+            let mut left = (available - uncrowded_used) / 2.0;
+            return (0..count)
+                .map(|position| {
+                    let tab = TabGeometry {
+                        left,
+                        width: widths[position],
+                        height: heights[position],
+                    };
+                    left += widths[position] + TAB_GAP;
+                    tab
+                })
+                .collect();
+        }
+        let step = if count == 1 {
+            0.0
+        } else {
+            (available - self.active_width) / (count - 1) as f32
+        };
+        (0..count)
+            .map(|position| {
+                let width = widths[position];
+                let left = step * position.min(selected) as f32
+                    + if position > selected {
+                        self.active_width - width + step * (position - selected) as f32
+                    } else {
+                        0.0
+                    };
+                TabGeometry {
+                    left,
+                    width,
+                    height: heights[position],
+                }
+            })
+            .collect()
     }
 
     fn geometry(self, position: usize, selected: usize) -> TabGeometry {
@@ -621,7 +709,29 @@ impl Workspace {
             - version_width)
             .max(0.0);
         let rows: Vec<_> = entries.iter().map(|(_, row, _)| *row).collect();
-        let layout = TabLayout::grouped(available, &rows, selected);
+        let viewport_w = canvas_width.max(1.0);
+        let camera_x = self.camera_target[self.active_row];
+        let mut panel_left = 0.0;
+        let mut on_screen = HashSet::new();
+        for index in self
+            .row_indices(self.active_row)
+            .filter(|&index| !self.slots[index].closing)
+        {
+            let width = self.slot_width(index, viewport_w);
+            let start = panel_left - camera_x;
+            let visible_overlap = (start + width).min(viewport_w) - start.max(0.0);
+            if visible_overlap >= 24.0 {
+                on_screen.insert(index);
+            }
+            panel_left += width + GAP;
+        }
+        let visible: Vec<bool> = entries
+            .iter()
+            .map(|(index, row, _)| {
+                *row == self.active_row && index.is_some_and(|index| on_screen.contains(&index))
+            })
+            .collect();
+        let layout = TabLayout::grouped_visible(available, &rows, selected, &visible);
         let keys: Vec<u64> = entries
             .iter()
             .map(|(index, row, _)| {
@@ -2130,7 +2240,7 @@ mod tests {
         ];
         let initial = selectors.map(|selector| vcx.debug_bounds(selector).unwrap());
         let panel_left = vcx.debug_bounds("panel-1").unwrap().left();
-        for camera in [80.0, 160.0, 480.0] {
+        for camera in [4.0, 12.0, 20.0] {
             workspace.update(vcx, |w, cx| {
                 w.camera_x[0] = camera;
                 w.camera_target[0] = camera;
@@ -2401,5 +2511,48 @@ mod tests {
         assert_eq!(workspace.read_with(vcx, |w, _| w.active_row), 0);
         assert!(vcx.debug_bounds("live-session-empty-tab").is_none());
         assert!(vcx.debug_bounds("live-session-tab-0-focused").is_some());
+    }
+
+    #[test]
+    fn visible_unfocused_tabs_size_between_focused_and_offscreen() {
+        for available in [512.0, 1200.0] {
+            let tabs = TabLayout::grouped_visible(
+                available,
+                &[0, 0, 0, 0],
+                0,
+                &[true, true, false, false],
+            );
+            assert!(tabs[0].width > tabs[1].width);
+            assert!(tabs[1].width > tabs[2].width);
+            assert_eq!(tabs[2].width, tabs[3].width);
+            assert!(tabs[0].height > tabs[1].height);
+            assert!(tabs[1].height > tabs[2].height);
+            assert_eq!(tabs[2].height, tabs[3].height);
+        }
+    }
+
+    #[gpui::test]
+    fn visible_unfocused_panel_tab_is_larger_than_offscreen_tabs(cx: &mut gpui::TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, cx| {
+            let mut w = Workspace::for_test(learning::Coach::new(), cx);
+            w.show_sidebar = false;
+            for i in 0..4 {
+                w.push_test_panel(&format!("session-{i}"), cx);
+                w.slots[i].width_fraction = 0.5;
+                w.slots[i].animated_width = AnimatedValue::new(0.5, Duration::ZERO);
+            }
+            w.active = 0;
+            w
+        });
+        let handle = vcx.update(|window, _| window.window_handle());
+        vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
+        vcx.run_until_parked();
+        let focused = vcx.debug_bounds("live-session-tab-0").unwrap();
+        let on_screen = vcx.debug_bounds("live-session-tab-1").unwrap();
+        let off_screen = vcx.debug_bounds("live-session-tab-2").unwrap();
+        assert!(focused.size.width > on_screen.size.width);
+        assert!(on_screen.size.width > off_screen.size.width);
+        assert!(focused.size.height > on_screen.size.height);
+        assert!(on_screen.size.height > off_screen.size.height);
     }
 }
