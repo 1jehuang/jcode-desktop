@@ -1,5 +1,7 @@
+import csv
 import importlib.util
 import random
+import tempfile
 import sys
 from pathlib import Path
 import unittest
@@ -19,6 +21,20 @@ def frame(draws=0, draw_ms=2.0, presents=0, present_ms=16.0):
 
 
 class PerfSuiteTests(unittest.TestCase):
+    def test_pacing_csv_distinguishes_idle_from_a_slow_active_interval(self):
+        idle = frame() | dict(unix_ms=1100)
+        active = frame(draws=5, presents=4, present_ms=10) | dict(
+            unix_ms=1200, animation_present_max_ms=16.7, animation_missed_120hz_slots=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'pacing.csv'
+            suite.write_pacing_trace(path, [idle, active], 1000)
+            with path.open(newline='') as stream:
+                rows = list(csv.DictReader(stream))
+        self.assertEqual([r['end_ms'] for r in rows], ['100', '200'])
+        self.assertEqual([r['active_fps'] for r in rows], ['', '100.0'])
+        self.assertEqual(rows[1]['estimated_missed_120hz_slots'], '1')
+        self.assertEqual(rows[1]['present_max_ms'], '16.7')
+
     def test_loaded_gate_is_opt_in_and_horizontal_only(self):
         args = suite.parse_args(['out', '--loaded-navigation-gate'])
         self.assertEqual((args.panels, args.panel_width, args.transcript, args.display, args.retention),

@@ -22,6 +22,7 @@ during startup/setup and enabled only inside the measurement window. Sampled
 timings include uncalibrated overhead and are excluded from baseline checks.
 """
 import argparse
+import csv
 import hashlib
 import importlib.util
 import json
@@ -198,6 +199,20 @@ def summarize(frames, before, after):
         views=views,
         causes=causes,
     )
+
+
+def write_pacing_trace(path, frames, start_ms):
+    """One row per complete sampling window. Idle windows have no active FPS."""
+    with path.open('w', newline='') as stream:
+        rows = csv.writer(stream)
+        rows.writerow(('end_ms', 'window_ms', 'active_intervals', 'active_fps', 'draw_mean_ms',
+                       'present_p95_ms', 'present_max_ms', 'estimated_missed_120hz_slots'))
+        for f in frames:
+            mean = f['animation_present_mean_ms']
+            rows.writerow((f['unix_ms'] - start_ms, f['interval_ms'], f['animation_present_count'],
+                           round(1000 / mean, 2) if mean else None, f['draw_mean_ms'],
+                           f.get('animation_present_p95_ms'), f.get('animation_present_max_ms'),
+                           f.get('animation_missed_120hz_slots')))
 
 
 def process_sample(pid):
@@ -645,6 +660,7 @@ class App:
                       sampling_overhead='included, not calibrated' if cpu_stacks or profile_to else None,
                       profile_includes_warmup=bool(profile_to))
         if is_loaded:
+            write_pacing_trace(self.root / 'pacing.csv', frames, before['unix_ms'])
             result.update(actual_left_px=actual_left_px, actual_right_px=actual_right_px,
                           canvas_width=fixture_nav['canvas_width'],
                           sampler_count=len({(f['window'], f['sampler_id']) for f in frames}),
