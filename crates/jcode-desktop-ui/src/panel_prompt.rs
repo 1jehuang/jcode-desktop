@@ -88,6 +88,7 @@ enum PromptPosition {
     Below,
 }
 
+#[cfg(test)]
 fn prompt_for_positions(
     positions: &[(usize, PromptPosition)],
     at_live_end: bool,
@@ -130,43 +131,53 @@ fn prompt_visibility_from_list(
         return None;
     }
     let top = list.logical_scroll_top();
-    let anchor_row = if top.item_ix >= row_count {
-        row_count - 1
-    } else {
-        top.item_ix
-    };
-    let painted = list.bounds_for_item(anchor_row).is_some()
-        || prompt_rows
-            .iter()
-            .any(|&(row, _)| list.bounds_for_item(row).is_some());
-    if !painted {
+    // bounds_for_item returns None for every row before the logical top.
+    // At the list's end sentinel *all* rows are before it. Keep the previous
+    // sticky state until layout supplies a real top rather than probing them.
+    if top.item_ix >= row_count {
         return None;
     }
+    let first = prompt_rows.partition_point(|&(row, _)| row < top.item_ix);
+    let pending = &prompt_rows[first..];
+    let mut pinned = first.checked_sub(1).map(|i| prompt_rows[i].1);
+    let mut painted = list.bounds_for_item(top.item_ix).is_some();
     let at_live_end = following_tail
         || list.bounds_for_item(row_count - 1).is_some_and(|bounds| {
             bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
         });
-    let positions: Vec<(usize, PromptPosition)> = prompt_rows
-        .iter()
-        .map(|&(row, index)| {
-            let pos = if let Some(bounds) = list.bounds_for_item(row) {
-                let card_top = bounds.top() - viewport.top() + px(PROMPT_TOP_PADDING);
-                if bounds.bottom() <= viewport.top() || card_top <= px(0.) {
-                    PromptPosition::AboveOrAtTop
-                } else if bounds.top() < viewport.bottom() {
-                    PromptPosition::Visible(card_top)
-                } else {
-                    PromptPosition::Below
-                }
-            } else if top.item_ix >= row_count || row < top.item_ix {
-                PromptPosition::AboveOrAtTop
-            } else {
-                PromptPosition::Below
-            };
-            (index, pos)
-        })
-        .collect();
-    Some(prompt_for_positions(&positions, at_live_end))
+    let position = |bounds: gpui::Bounds<gpui::Pixels>| {
+        let card_top = bounds.top() - viewport.top() + px(PROMPT_TOP_PADDING);
+        if bounds.bottom() <= viewport.top() || card_top <= px(0.) {
+            PromptPosition::AboveOrAtTop
+        } else if bounds.top() < viewport.bottom() {
+            PromptPosition::Visible(card_top)
+        } else {
+            PromptPosition::Below
+        }
+    };
+    // A visible final prompt suppresses the overlay, even when another older
+    // turn is also visible. Test that endpoint once, not every row after it.
+    if at_live_end
+        && let Some(&(last, _)) = pending.last()
+        && list.bounds_for_item(last).is_some_and(|b| matches!(position(b), PromptPosition::Visible(_)))
+    {
+        return Some((None, None));
+    }
+    for &(row, index) in pending {
+        let Some(bounds) = list.bounds_for_item(row) else {
+            // Visible rows are measured contiguously from the anchor. After
+            // paint, an unmeasured future row cannot supply an overlay clip.
+            if painted { break; }
+            continue;
+        };
+        painted = true;
+        match position(bounds) {
+            PromptPosition::AboveOrAtTop => pinned = Some(index),
+            PromptPosition::Visible(y) => return Some((pinned, pinned.map(|_| y))),
+            PromptPosition::Below => break,
+        }
+    }
+    painted.then_some((pinned, None))
 }
 
 /// The derived rows are in transcript order, regardless of hidden or inserted rows.
