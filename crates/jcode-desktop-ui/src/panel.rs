@@ -4826,9 +4826,13 @@ impl Render for Panel {
         self.sync_applet_rows(cx);
         let derived = self.transcript_derived(cx);
         let rows = derived.rows.clone();
-        let prompt_rows = derived.prompt_rows.clone();
+        let latest_prompt = derived.prompt_rows.last().map(|&(_, index)| index);
         let latest_todo = derived.latest_todo.clone();
         let tail_headers = derived.tail_headers;
+        // The header is persistent, not geometry-dependent. Keep diagnostics
+        // current without scheduling a post-paint update or a second frame.
+        self.offscreen_prompt = latest_prompt;
+        self.offscreen_prompt_clip = None;
         // The publish tracker replaces the collapsible todo summary with
         // fixed, always-visible pipeline stages fed by the same snapshot.
         let publish_tracker = self.render_publish_tracker(latest_todo.as_deref());
@@ -4974,9 +4978,6 @@ impl Render for Panel {
         let wheel_panel = panel.clone();
         let wheel_input_bounds = input_bounds.clone();
         let list_rows = rows.clone();
-        let first_visible_row = std::rc::Rc::new(std::cell::Cell::new(None));
-        let row_first_visible = first_visible_row.clone();
-        let prompt_list = self.transcript_list.clone();
         let end_visible = std::rc::Rc::new(std::cell::Cell::new(false));
         let row_end_visible = end_visible.clone();
         let end_list = self.transcript_list.clone();
@@ -5155,12 +5156,6 @@ impl Render for Panel {
                                             end_list.clone(),
                                         ))
                                     })
-                                    .child(prompt::visibility_marker(
-                                        row_index,
-                                        prompt::is_pinnable_prompt(item),
-                                        row_first_visible.clone(),
-                                        prompt_list.clone(),
-                                    ))
                                     .into_any_element()
                             })
                         },
@@ -5435,7 +5430,6 @@ impl Render for Panel {
                         el.child(self.render_composer_dock(input_bounds.clone(), window, cx))
                     })
                     .child(startup::input_marker(body_bounds.clone()))
-                    .child(self.prompt_visibility_observer(prompt_rows, first_visible_row, cx))
                     .child(self.transcript_end_observer(end_visible, row_count, cx))
                     .child(self.tail_growth_observer(cx))
                     .when(!startup_growing, |el| {

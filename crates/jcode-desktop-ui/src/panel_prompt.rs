@@ -1,5 +1,4 @@
 use super::*;
-use std::{cell::Cell, rc::Rc};
 
 // Preserve the transcript row's inter-message spacing independently of the header.
 pub(super) const PROMPT_TOP_PADDING: f32 = 10.;
@@ -33,67 +32,6 @@ pub(super) fn fixture_items() -> Vec<Item> {
     ]
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct VisibleRows {
-    first: usize,
-    last: usize,
-    first_top: gpui::Pixels,
-    next_prompt_top: Option<(usize, gpui::Pixels)>,
-}
-
-/// The list's logical offset is an end sentinel while following the tail, not
-/// the first visible row. Observe real painted bounds instead of that offset.
-pub(super) fn visibility_marker(
-    row: usize,
-    is_prompt: bool,
-    first_visible: Rc<Cell<Option<VisibleRows>>>,
-    list: ListState,
-) -> gpui::AnyElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, _, _| {
-            let viewport = list.viewport_bounds();
-            if bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom() {
-                let top = bounds.top() - viewport.top();
-                let mut visible = first_visible.get().unwrap_or(VisibleRows {
-                    first: row,
-                    last: row,
-                    first_top: top,
-                    next_prompt_top: None,
-                });
-                if row <= visible.first {
-                    visible.first = row;
-                    visible.first_top = top;
-                }
-                let card_top = top + px(PROMPT_TOP_PADDING);
-                if is_prompt
-                    && card_top > px(0.)
-                    && visible.next_prompt_top.is_none_or(|(next, _)| row < next)
-                {
-                    visible.next_prompt_top = Some((row, card_top));
-                }
-                visible.last = visible.last.max(row);
-                first_visible.set(Some(visible));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
-}
-
-/// The header always represents the latest genuine user turn, even before the
-/// first list paint, while browsing history, or below a tall attachment.
-fn prompt_for_viewport(
-    prompt_rows: &[(usize, usize)],
-    _visible: Option<VisibleRows>,
-    _at_live_end: bool,
-) -> Option<usize> {
-    prompt_rows.last().map(|(_, index)| *index)
-}
-
 pub(super) fn is_pinnable_prompt(item: &Item) -> bool {
     let Item::User(text) = item else {
         return false;
@@ -116,6 +54,7 @@ pub(super) fn is_pinnable_prompt(item: &Item) -> bool {
 
 /// Count user turns rather than transcript rows. Tool output, assistant text,
 /// todo snapshots and restored background notices must not age prompt colors.
+#[cfg(test)]
 fn prompt_distance(items: &[Item], index: usize) -> Option<usize> {
     items.get(index).filter(|item| is_pinnable_prompt(item))?;
     Some(
@@ -128,6 +67,7 @@ fn prompt_distance(items: &[Item], index: usize) -> Option<usize> {
 }
 
 /// Oldest genuine prompt is one. Later arrivals never renumber history.
+#[cfg(test)]
 fn prompt_number(items: &[Item], index: usize) -> Option<usize> {
     items.get(index).filter(|item| is_pinnable_prompt(item))?;
     Some(
@@ -136,6 +76,103 @@ fn prompt_number(items: &[Item], index: usize) -> Option<usize> {
             .filter(|item| is_pinnable_prompt(item))
             .count(),
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PromptPosition {
+    /// Completely above the viewport, or its card top has reached/crossed y = 0.
+    AboveOrAtTop,
+    /// Card top is visible inside the viewport (`card_top > 0` and row top < viewport bottom).
+    Visible(gpui::Pixels),
+    /// Completely below the viewport.
+    Below,
+}
+
+fn prompt_for_positions(
+    positions: &[(usize, PromptPosition)],
+    at_live_end: bool,
+) -> (Option<usize>, Option<gpui::Pixels>) {
+    // A visible latest prompt at the live end must never be duplicated by a
+    // sticky overlay or keep an earlier turn's prompt pinned above it.
+    if at_live_end && matches!(positions.last(), Some((_, PromptPosition::Visible(_)))) {
+        return (None, None);
+    }
+    let Some(pinned_pos) = positions
+        .iter()
+        .rposition(|(_, pos)| matches!(pos, PromptPosition::AboveOrAtTop))
+    else {
+        return (None, None);
+    };
+    let offscreen = positions[pinned_pos].0;
+    // When scrolling through history, the next visible prompt pushes the
+    // outgoing sticky card upward cleanly instead of overlapping it.
+    let clip = positions[pinned_pos + 1..].iter().find_map(|(_, pos)| {
+        if let PromptPosition::Visible(card_top) = pos {
+            Some(*card_top)
+        } else {
+            None
+        }
+    });
+    (Some(offscreen), clip)
+}
+
+fn prompt_visibility_from_list(
+    prompt_rows: &[(usize, usize)],
+    list: &ListState,
+    row_count: usize,
+    following_tail: bool,
+) -> Option<(Option<usize>, Option<gpui::Pixels>)> {
+    if prompt_rows.is_empty() || row_count == 0 {
+        return Some((None, None));
+    }
+    let viewport = list.viewport_bounds();
+    if viewport.size.height <= px(0.) {
+        return None;
+    }
+    let top = list.logical_scroll_top();
+    let anchor_row = if top.item_ix >= row_count {
+        row_count - 1
+    } else {
+        top.item_ix
+    };
+    let painted = list.bounds_for_item(anchor_row).is_some()
+        || prompt_rows
+            .iter()
+            .any(|&(row, _)| list.bounds_for_item(row).is_some());
+    if !painted {
+        return None;
+    }
+    let at_live_end = following_tail
+        || list.bounds_for_item(row_count - 1).is_some_and(|bounds| {
+            bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+        });
+    let positions: Vec<(usize, PromptPosition)> = prompt_rows
+        .iter()
+        .map(|&(row, index)| {
+            let pos = if let Some(bounds) = list.bounds_for_item(row) {
+                let card_top = bounds.top() - viewport.top() + px(PROMPT_TOP_PADDING);
+                if bounds.bottom() <= viewport.top() || card_top <= px(0.) {
+                    PromptPosition::AboveOrAtTop
+                } else if bounds.top() < viewport.bottom() {
+                    PromptPosition::Visible(card_top)
+                } else {
+                    PromptPosition::Below
+                }
+            } else if top.item_ix >= row_count || row < top.item_ix {
+                PromptPosition::AboveOrAtTop
+            } else {
+                PromptPosition::Below
+            };
+            (index, pos)
+        })
+        .collect();
+    Some(prompt_for_positions(&positions, at_live_end))
+}
+
+/// The derived rows are in transcript order, regardless of hidden or inserted rows.
+fn prompt_rank(rows: &[(usize, usize)], index: usize) -> Option<(usize, usize)> {
+    let rank = rows.binary_search_by_key(&index, |&(_, item)| item).ok()?;
+    Some((rank + 1, rows.len() - rank - 1))
 }
 
 impl Panel {
@@ -163,14 +200,17 @@ impl Panel {
         if animating {
             window.request_animation_frame();
         }
-        let number = prompt_number(&self.items, index);
+        let rank = self
+            .transcript_derived
+            .as_ref()
+            .and_then(|derived| prompt_rank(&derived.prompt_rows, index));
+        let number = rank.map(|(number, _)| number);
         // Keep the number outside the card in a compact circular badge. Wider
         // turn numbers grow into a pill without taking space from card padding.
         let number_width = number.map_or(0., |number| {
             (number.to_string().len() as f32 * 7. + 8.).max(20.)
         });
-        let background = Theme::global()
-            .prompt_background(prompt_distance(&self.items, index).unwrap_or(usize::MAX));
+        let background = Theme::global().prompt_background(rank.map_or(usize::MAX, |(_, age)| age));
         // The model receives `<transcription>` tags. People see a pill instead.
         let (visible, transcribed) = super::voice::tag::strip(text);
         let text: &str = &visible;
@@ -345,70 +385,117 @@ impl Panel {
             .into_any_element()
     }
 
-    /// A persistent flex header stays above the transcript. Its presence never
-    /// changes on scroll, so historical first rows remain reachable and there
-    /// is no scroll-dependent layout boundary or masked transcript content.
+    /// Render a sticky overlay only when a prompt has scrolled above the top
+    /// edge of the transcript viewport, never duplicating a visible prompt.
     pub(super) fn render_pinned_prompt(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Resolve synchronously: the observer describes the previous paint and
-        // must never delay a newly submitted prompt or the initial header.
-        let index = self.items.iter().rposition(is_pinnable_prompt)?;
-        let item = self.items.get(index)?.clone();
-        if !is_pinnable_prompt(&item) {
+        let index = self.offscreen_prompt?;
+        let item = self.items.get(index)?;
+        if !is_pinnable_prompt(item) {
             return None;
         }
-        let Item::User(text) = &item else {
+        let Item::User(text) = item else {
             return None;
         };
         let background = Theme::global().panel_background(self.surface_focused);
+        let viewport_height = self.transcript_list.viewport_bounds().size.height;
+        let max_height = if viewport_height > px(0.) {
+            self.offscreen_prompt_clip
+                .map(|top| (top - px(6.)).max(px(0.)))
+                .unwrap_or(viewport_height)
+                .min(viewport_height)
+        } else {
+            px(240.)
+        };
+        let prompt = div()
+            .id("pinned-latest-prompt")
+            .debug_selector(|| "pinned-latest-prompt".into())
+            .relative()
+            .w_full()
+            .min_w_0()
+            // Mask transcript ink behind the prompt. The separate fade below
+            // starts fully opaque, avoiding a hard edge where a solid backdrop
+            // meets a partially transparent shadow.
+            .bg(background)
+            .max_h(max_height)
+            .when(self.offscreen_prompt_clip.is_some(), |overlay| {
+                // Bottom alignment moves the intact outgoing card upward as the
+                // next one approaches, rather than cutting through stationary
+                // text. Keep a visible gap between both cards.
+                overlay.flex().flex_col().justify_end().overflow_hidden()
+            })
+            .when(self.offscreen_prompt_clip.is_none(), |overlay| {
+                overlay.overflow_y_scroll()
+            })
+            .occlude()
+            .px_3()
+            .text_size(px(13.5))
+            .child(self.render_user_prompt(index, text, true, window, cx));
+        let transparent = gpui::Rgba {
+            a: 0.,
+            ..background
+        };
+        let fade_height = if self.offscreen_prompt_clip.is_some() {
+            6.
+        } else {
+            18.
+        };
         Some(
             div()
-                .id("pinned-latest-prompt")
-                .debug_selector(|| "pinned-latest-prompt".into())
-                .flex_none()
-                .relative()
+                .absolute()
+                .top_0()
+                .left_0()
                 .w_full()
-                .max_w(px(1120.))
-                .mx_auto()
-                .min_w_0()
-                // Match the reading surface without overlaying transcript ink.
-                .bg(background)
-                // Do not cap against last frame's viewport: it is zero before
-                // initial layout and can be stale after resize. The compact
-                // source preview bounds the normal header independently.
-                .max_h(px(240.))
-                .overflow_y_scroll()
-                .occlude()
-                .px_3()
-                .text_size(px(13.5))
-                .child(self.render_user_prompt(index, text, true, window, cx))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .max_w(px(1120.))
+                        .mx_auto()
+                        .child(prompt)
+                        // Outside the prompt's scroll clip so the soft edge
+                        // remains visible without changing transcript layout.
+                        .child(
+                            div()
+                                .debug_selector(|| "pinned-prompt-fade".into())
+                                .absolute()
+                                .left_0()
+                                .bottom(px(-fade_height))
+                                .w_full()
+                                .h(px(fade_height))
+                                .bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(background, 0.),
+                                    gpui::linear_color_stop(transparent, 1.),
+                                )),
+                        ),
+                )
                 .into_any_element(),
         )
     }
 
-    /// Read visibility after the list paints. Measuring during render would
-    /// still describe the previous scroll position, width, or transcript.
+    /// Read visibility after the list paints from ListState's measured bounds.
+    /// Measuring during render would still describe the previous frame.
     pub(super) fn prompt_visibility_observer(
         &self,
         prompt_rows: Arc<Vec<(usize, usize)>>,
-        first_visible: Rc<Cell<Option<VisibleRows>>>,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let panel = cx.entity().downgrade();
+        let list = self.transcript_list.clone();
         let following_tail = self.stick_to_bottom;
         let row_count = self.transcript_list.item_count();
         gpui::canvas(
             |_, _, _| (),
             move |_, _, _, cx| {
-                let visible = first_visible.take();
-                let at_live_end =
-                    following_tail || visible.is_some_and(|rows| rows.last + 1 == row_count);
-                let offscreen = prompt_for_viewport(&prompt_rows, visible, at_live_end);
-                // Historical rows cannot push the persistent latest header off.
-                let clip = None;
+                let Some((offscreen, clip)) =
+                    prompt_visibility_from_list(&prompt_rows, &list, row_count, following_tail)
+                else {
+                    return;
+                };
                 cx.defer(move |cx| {
                     // Read first: an update counts as a change for retained views.
                     let Some(entity) = panel.upgrade() else {
@@ -599,6 +686,55 @@ mod tests {
     ];
 
     #[test]
+    #[ignore = "CPU-only comparison of prompt lookup for six long-history panels"]
+    fn six_panel_prompt_lookup_cost() {
+        use std::hint::black_box;
+        let panels: Vec<_> = (0..6).map(|_| {
+            let items: Vec<_> = (0..10_000).map(|i| {
+                let text = format!("Message {i}: **formatted** text and `inline code`.\n\nA second paragraph for layout.");
+                if i % 2 == 0 { Item::User(text) } else { Item::Assistant(text) }
+            }).collect();
+            let rows = items.iter().enumerate().filter(|(_, item)| is_pinnable_prompt(item)).map(|(i, _)| (i, i)).collect::<Vec<_>>();
+            (items, rows)
+        }).collect();
+        for indexed in [false, true] {
+            let start = Instant::now();
+            for _ in 0..32 {
+                for (items, rows) in black_box(&panels) {
+                    let rank = if indexed {
+                        prompt_rank(rows, rows.last().unwrap().1)
+                    } else {
+                        let i = items.iter().rposition(is_pinnable_prompt).unwrap();
+                        prompt_number(items, i).zip(prompt_distance(items, i))
+                    };
+                    assert_eq!(black_box(rank), Some((5000, 0)));
+                }
+            }
+            eprintln!(
+                "six pinned prompt lookups indexed={indexed}: {:?} per iteration",
+                start.elapsed() / 32
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_rank_matches_history_with_interleaved_notices() {
+        let items = [
+            Item::Assistant("answer".into()),
+            Item::User("first".into()),
+            Item::User(BACKGROUND_NOTICES[0].into()),
+            Item::User("second".into()),
+        ];
+        let rows = [(2, 1), (7, 3)];
+        for i in 0..=items.len() {
+            assert_eq!(
+                prompt_rank(&rows, i),
+                prompt_number(&items, i).zip(prompt_distance(&items, i))
+            );
+        }
+    }
+
+    #[test]
     fn prompt_numbers_ignore_notices_and_remain_stable_on_append() {
         let mut items = vec![Item::User("First".into()), Item::Assistant("Answer".into())];
         for notice in BACKGROUND_NOTICES {
@@ -742,38 +878,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    fn visible(first: usize, last: usize, first_top: f32) -> Option<VisibleRows> {
-        Some(VisibleRows {
-            first,
-            last,
-            first_top: px(first_top),
-            next_prompt_top: None,
-        })
-    }
-
-    #[test]
-    fn latest_prompt_survives_initial_paint_middle_attachment_and_scroll() {
-        let prompts = [(0, 0), (12, 16), (30, 40)];
-        assert_eq!(prompt_for_viewport(&[], None, false), None);
-        for live in [false, true] {
-            for geometry in [
-                None,
-                visible(0, 5, 0.),
-                visible(12, 30, -5.),
-                visible(30, 35, 0.),
-                visible(30, 35, -10.),
-                visible(31, 31, -1800.),
-                visible(35, 40, -5.),
-            ] {
-                assert_eq!(prompt_for_viewport(&prompts, geometry, live), Some(40));
-            }
-        }
-        assert_eq!(
-            prompt_for_viewport(&[(0, 0), (12, 16)], visible(3, 12, -5.), true),
-            Some(16)
-        );
     }
 
     #[gpui::test]
@@ -1010,6 +1114,7 @@ mod tests {
             ];
             assert_eq!(panel.offscreen_prompt, None);
             assert_eq!(panel.transcript_list.viewport_bounds().size.height, px(0.));
+            panel.transcript_derived(cx);
             assert!(
                 panel.render_pinned_prompt(window, cx).is_some(),
                 "initial render needs no visibility observation"
