@@ -242,8 +242,9 @@ const TOUCH_PAN_DURATION: Duration = Duration::from_millis(42);
 const GAP: f32 = 0.0;
 /// niri `layout { struts { ... 0.58 } }`, the outer gap around the strip.
 const STRUT: f32 = 0.58;
-/// Folder surfaces sit flush against the window's bottom edge.
-const STRIP_PADDING_Y: f32 = 0.0;
+/// Leave a consistent bottom margin so rounded panel corners and status bars
+/// have breathing room above the window's bottom edge.
+const STRIP_PADDING_Y: f32 = 6.0;
 /// A tighter header keeps floating tabs close to the top without crowding the footer.
 const STRIP_PADDING_TOP: f32 = 6.0;
 /// Reserve a dedicated top row for the live-session folder tabs.
