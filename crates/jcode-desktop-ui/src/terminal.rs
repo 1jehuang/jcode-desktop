@@ -362,11 +362,10 @@ impl TerminalPanel {
             });
             cx.notify();
         }
-        // The workspace must also select this pane, not just move keyboard
-        // focus into its terminal. Keep local selection/reporting above intact.
-        if event.button != MouseButton::Left {
-            cx.stop_propagation();
-        }
+        // Stop propagation so the workspace's surface mouse-down handler does
+        // not overwrite keyboard focus with the workspace handle. Pane
+        // activation already happens during the workspace's capture phase.
+        cx.stop_propagation();
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {

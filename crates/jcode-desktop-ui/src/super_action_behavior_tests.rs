@@ -234,6 +234,49 @@ fn super_t_inserts_and_focuses_an_inert_terminal(cx: &mut gpui::TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn clicking_terminal_in_workspace_keeps_terminal_focused_and_active(cx: &mut gpui::TestAppContext) {
+    let (workspace, vcx, _commands) = setup(cx);
+    focus(&workspace, vcx, true);
+    dispatch_keystrokes(vcx, "super-t");
+    vcx.refresh().unwrap();
+
+    // First click while the terminal is already active: left-click must not
+    // bubble to the workspace surface handler and steal focus.
+    let bounds = vcx
+        .debug_bounds("plain-terminal")
+        .expect("terminal should be painted");
+    let center = bounds.center();
+    vcx.simulate_click(center, gpui::Modifiers::none());
+    vcx.refresh().unwrap();
+    vcx.update(|window, cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.active, 1);
+        assert!(
+            w.slots[1].panel.read(cx).input_focus_handle(cx).is_focused(window),
+            "left-clicking an active terminal must keep keyboard focus on the terminal"
+        );
+    });
+
+    // Move focus back to the left chat panel, then left-click the terminal
+    // again: the workspace must activate the terminal pane AND focus it.
+    focus(&workspace, vcx, true);
+    vcx.refresh().unwrap();
+    let bounds = vcx
+        .debug_bounds("plain-terminal")
+        .expect("terminal should still be painted");
+    vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    vcx.refresh().unwrap();
+    vcx.update(|window, cx| {
+        let w = workspace.read(cx);
+        assert_eq!(w.active, 1, "left-clicking an inactive terminal must activate its pane");
+        assert!(
+            w.slots[1].panel.read(cx).input_focus_handle(cx).is_focused(window),
+            "left-clicking an inactive terminal must focus the terminal for typing"
+        );
+    });
+}
+
 fn check_existing_service_panel(cx: &mut gpui::TestAppContext, chord: &str, session_id: &str) {
     let (workspace, vcx, commands) = setup(cx);
     // Deliberately use a bare panel, not new_gmail/new_todoist. This exercises

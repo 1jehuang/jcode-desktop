@@ -4738,7 +4738,15 @@ impl Workspace {
                         this.clicked_to_focus(index, cx);
                         this.set_active(index, cx);
                         this.focus_pending = false;
-                        window.focus(&this.focus_handle, cx);
+                        if this
+                            .slots
+                            .get(index)
+                            .is_some_and(|slot| slot.panel.read(cx).session_id == "terminal")
+                        {
+                            this.focus_active(window, cx);
+                        } else {
+                            window.focus(&this.focus_handle, cx);
+                        }
                         cx.notify();
                     }),
                 )
