@@ -1,4 +1,6 @@
 import csv
+import contextlib
+import io
 import importlib.util
 import random
 import tempfile
@@ -52,9 +54,15 @@ class PerfSuiteTests(unittest.TestCase):
         row['panels'][5]['history_items'] = 0
         with self.assertRaises(RuntimeError):
             suite.loaded_row(nav)
+
         nav['rows'][1]['panels'].append(row['panels'].pop())
         with self.assertRaises(RuntimeError):
             suite.loaded_row(nav)
+
+    def test_frame_edges_require_diagnostic_run(self):
+        self.assertTrue(suite.parse_args(['out', '--scenario', 'horizontal', '--frame-details']).frame_details)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            suite.parse_args(['out', '--loaded-navigation-gate', '--frame-details'])
 
     def test_loaded_gate_validates_active_output_and_app_gpu(self):
         gpu = 'desktop graphics: GpuSpecs { is_software_emulated: false,'

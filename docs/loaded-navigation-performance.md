@@ -23,3 +23,17 @@ A longer 30-second run of the combined build delivered 147 shortcuts, focused al
 The final integrated build (`f4d3503`, GPUI `2257af1`) also defers keyboard tab ordering until navigation needs it and locates the sticky prompt from the viewport. In the same 30-second trace it focused all six panels, delivered 147 shortcuts, and recorded **125.7 active FPS, 3.82 ms mean draw time, 11 estimated missed refresh slots across 2,906 active intervals, and a 16.65 ms worst interval**. The seamlessness gate still failed. The release workspace suite reported 1,983 passing and two failures: the removed hover-tooltip assertion and existing-history title restoration. All 18 focused prompt tests passed.
 
 To investigate without conflating profiler overhead with frame times, run `python3 scripts/perf-suite.py target/perf/loaded-stacks --scenario horizontal --panels 6 --panel-width .5 --transcript long-history --display wayland --retention on --cpu-stacks --cpu-frequency 500 --seconds 10 --repeats 1`. In the optimized profile, the old full-transcript prompt lookup no longer dominated. Remaining work includes list layout, GPUI paint, and rendering the scene on the GPU.
+
+### Find out why an active frame missed
+
+```sh
+python3 scripts/perf-suite.py target/perf/edges --scenario horizontal --panels 6 \
+  --panel-width .5 --transcript long-history --display wayland --retention on \
+  --frame-details --seconds 30 --repeats 1
+python3 scripts/long-frame-report.py target/perf/edges/on-flat-0/horizontal-frames.jsonl \
+  --active-only --hz 120 --min-ms 12.5
+```
+
+For an active interval, `outside_work_us + current_draw_us + current_present_us` reconstructs the time between consecutive present **ends**. This is app-side timing. A long present call alone does not establish a GPU stall. Collection is opt-in and the acceptance gate rejects it. In one 30-second diagnostic of the six populated panels, 129 of 2,693 active intervals crossed the missed-slot threshold. Draw was the largest component in 120, the present call in six, and time outside both in three. The median draw on those 129 intervals was 11.13 ms. Do not compare those instrumented totals against unprofiled FPS.
+
+Changing the animation fallback to a 16 ms watchdog did not help: median active throughput fell to 113.8 FPS over three 15-second runs. That experiment was not shipped.

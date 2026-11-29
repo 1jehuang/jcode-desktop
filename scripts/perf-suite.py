@@ -536,7 +536,7 @@ class App:
             process.kill()
             process.wait(timeout=10)
 
-    def measure(self, capture, keys, seconds, profile_to=None):
+    def measure(self, capture, keys, seconds, profile_to=None, frame_details=False):
         """Plays `keys` in a loop for `seconds` while sampling frame timing."""
         is_loaded = capture == 'loadedhorizontal'
         pan_left = pan_right = 0
@@ -552,7 +552,7 @@ class App:
         # Let the last pan finish within complete profile windows, not after sampling stops.
         schedule = self._schedule(keys, max(0, seconds - input_lead - (0.35 if is_loaded else 0)))
         control = self.root / 'runtime/jcode-desktop-profile.json'
-        control.write_text(json.dumps(dict(capture_id=capture,
+        control.write_text(json.dumps(dict(capture_id=capture, frame_details=frame_details,
                                            until_unix_ms=int((time.time() + seconds + 4) * 1000))))
         sampler = typing = sampler_log = None
         cpu_stacks = getattr(self, 'cpu_stacks', None)
@@ -647,6 +647,12 @@ class App:
                   and f['unix_ms'] <= after['unix_ms']]
         if not frames:
             raise RuntimeError('No complete profile intervals inside the measurement window')
+        if frame_details:
+            if not any(f.get('frame_edges_ns') for f in frames):
+                raise RuntimeError('No frame edges from this binary during measurement')
+            with (self.root / f'{capture}-frames.jsonl').open('w') as stream:
+                for frame in frames:
+                    print(json.dumps(frame), file=stream)
         result = summarize(frames, before, after)
         result.update(actions=actions, distinct_states=len(states), distinct_camera_targets=len(cameras),
                       camera_target_range=max((max(c) - min(c) for c in zip(*cameras)), default=0), requested_seconds=seconds,
@@ -656,8 +662,8 @@ class App:
                       input_start_delay_seconds=input_lead,
                       cpu_stack_profile=str(cpu_stacks.path) if cpu_stacks else None,
                       cpu_profile_control_seconds=cpu_stacks.control_seconds if cpu_stacks else None,
-                      timing_comparable=not (cpu_stacks or profile_to),
-                      sampling_overhead='included, not calibrated' if cpu_stacks or profile_to else None,
+                      timing_comparable=not (cpu_stacks or profile_to or frame_details),
+                      sampling_overhead='included, not calibrated' if cpu_stacks or profile_to or frame_details else None,
                       profile_includes_warmup=bool(profile_to))
         if is_loaded:
             write_pacing_trace(self.root / 'pacing.csv', frames, before['unix_ms'])
@@ -742,10 +748,12 @@ def parse_args(argv=None):
                         help='libprofiler.so path (auto-detected by default)')
     parser.add_argument('--cpu-frequency', type=int, default=100,
                         help='gperftools CPU samples/second, 1..1000 (default: 100)')
+    parser.add_argument('--frame-details', action='store_true',
+                        help='record GPUI frame edges for long-frame-report.py, diagnostics only')
     args = parser.parse_args(argv)
     args.retention = args.retention or ('on' if args.loaded_navigation_gate else 'both')
     if args.loaded_navigation_gate:
-        if args.scenario or args.profile or args.cpu_stacks or args.layout_mode != 'normal':
+        if args.scenario or args.profile or args.cpu_stacks or args.frame_details or args.layout_mode != 'normal':
             parser.error('loaded gate requires an exclusive unprofiled horizontal scenario in normal layout')
         args.scenario, args.display = ['loaded-horizontal'], 'wayland'
         args.panels, args.panel_width, args.transcript = 6, 0.5, 'long-history'
@@ -786,8 +794,9 @@ def main():
                 cpu_profiler_library=str(args.cpu_profiler_lib) if args.cpu_stacks else None,
                 cpu_profile_frequency=args.cpu_frequency if args.cpu_stacks else None,
                 pprof=shutil.which('google-pprof') or shutil.which('pprof'),
-                timing_comparable=not (args.cpu_stacks or args.profile),
-                sampling_overhead='included, not calibrated' if args.cpu_stacks or args.profile else None,
+                frame_details=args.frame_details,
+                timing_comparable=not (args.cpu_stacks or args.profile or args.frame_details),
+                sampling_overhead='included, not calibrated' if args.cpu_stacks or args.profile or args.frame_details else None,
                 mode=os.environ.get('PERF_SUITE_MODE', '2880x1800@120Hz') if args.display == 'wayland' else '1440x1000',
                 scale=os.environ.get('PERF_SUITE_SCALE', '1.6') if args.display == 'wayland' else '1',
                 renderer=os.environ.get('WLR_RENDERER', 'gles2') if args.display == 'wayland' else 'lavapipe',
@@ -815,7 +824,7 @@ def main():
                         keys = scenario_keys(scenario, random.Random(args.seed))
                         key = f'{scenario}/retention-{"on" if retention else "off"}'
                         profile_to = root / f'{key.replace("/", "-")}-{repeat}.json.gz' if args.profile else None
-                        result = app.measure(scenario.replace('-', ''), keys, args.seconds, profile_to)
+                        result = app.measure(scenario.replace('-', ''), keys, args.seconds, profile_to, args.frame_details)
                         runs.setdefault(key, []).append(result)
                         print(f'{key:32s} run {repeat + 1}: '
                               f'fps={result["animation_fps"] or 0:6.1f} '
