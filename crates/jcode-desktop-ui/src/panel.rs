@@ -4826,13 +4826,9 @@ impl Render for Panel {
         self.sync_applet_rows(cx);
         let derived = self.transcript_derived(cx);
         let rows = derived.rows.clone();
-        let latest_prompt = derived.prompt_rows.last().map(|&(_, index)| index);
+        let prompt_rows = derived.prompt_rows.clone();
         let latest_todo = derived.latest_todo.clone();
         let tail_headers = derived.tail_headers;
-        // The header is persistent, not geometry-dependent. Keep diagnostics
-        // current without scheduling a post-paint update or a second frame.
-        self.offscreen_prompt = latest_prompt;
-        self.offscreen_prompt_clip = None;
         // The publish tracker replaces the collapsible todo summary with
         // fixed, always-visible pipeline stages fed by the same snapshot.
         let publish_tracker = self.render_publish_tracker(latest_todo.as_deref());
@@ -5222,8 +5218,6 @@ impl Render for Panel {
             && !self.tail_gliding()
             && !startup_growing;
 
-        let pinned_prompt = self.render_pinned_prompt(window, cx);
-        let has_pinned_prompt = pinned_prompt.is_some();
         let chat = div()
             .flex()
             .flex_col()
@@ -5426,10 +5420,12 @@ impl Render for Panel {
                         .size_full(),
                     )
                     .child(transcript)
+                    .children(self.render_pinned_prompt(window, cx))
                     .when(docked_composer, |el| {
                         el.child(self.render_composer_dock(input_bounds.clone(), window, cx))
                     })
                     .child(startup::input_marker(body_bounds.clone()))
+                    .child(self.prompt_visibility_observer(prompt_rows, cx))
                     .child(self.transcript_end_observer(end_visible, row_count, cx))
                     .child(self.tail_growth_observer(cx))
                     .when(!startup_growing, |el| {
@@ -9739,10 +9735,10 @@ Goals:
         let pinned = vcx
             .debug_bounds("pinned-todo-card")
             .expect("todo card should be pinned outside the transcript");
-        let prompt = vcx
-            .debug_bounds("pinned-latest-prompt")
-            .expect("latest prompt stays visible below the todo card");
-        assert!(pinned.bottom() <= prompt.top());
+        assert!(
+            vcx.debug_bounds("pinned-latest-prompt").is_none(),
+            "a visible transcript prompt must not be duplicated below the todo card"
+        );
         let transcript = vcx.debug_bounds("transcript").expect("transcript paints");
         assert!(pinned.bottom() <= transcript.top());
         assert!(vcx.debug_bounds("tool-inline").is_none());

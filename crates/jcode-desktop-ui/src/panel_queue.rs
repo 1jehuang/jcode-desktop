@@ -27,7 +27,7 @@ struct QueuedPrompt {
 }
 
 impl Panel {
-    pub(super) fn has_queued_prompts(&self) -> bool {
+    pub(crate) fn has_queued_prompts(&self) -> bool {
         !self.prompt_queue.prompts.is_empty()
     }
 
@@ -36,6 +36,98 @@ impl Panel {
         self.prompt_queue.resume_after_retry = false;
         // Keep the session's /poke on|off choice; only end this cycle.
         self.prompt_queue.auto_poke.stop();
+    }
+
+    /// Replace a missing/evicted runtime session in place with a pending draft
+    /// while preserving focus, composer text, attachments, and unaccepted sends.
+    pub(crate) fn heal_missing_session(
+        &mut self,
+        request_id: String,
+        working_dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let mut pending_indices: Vec<usize> = self.pending_users.drain(..).collect();
+        pending_indices.sort_unstable();
+        pending_indices.dedup();
+        let pending_set: HashSet<usize> = pending_indices.iter().copied().collect();
+
+        let mut remove = HashSet::new();
+        let mut rescued = Vec::new();
+        for user_index in pending_indices {
+            let Some(Item::User(content)) = self.items.get(user_index) else {
+                continue;
+            };
+            remove.insert(user_index);
+            let mut images = Vec::new();
+            let mut next = user_index + 1;
+            while !pending_set.contains(&next) {
+                match self.items.get(next) {
+                    Some(Item::Image(image))
+                        if image.source == jcode_sdk::RenderedImageSource::UserInput =>
+                    {
+                        images.push((image.media_type.clone(), image.data.clone()));
+                        remove.insert(next);
+                        next += 1;
+                    }
+                    _ => break,
+                }
+            }
+            rescued.push(QueuedPrompt {
+                content: content.clone(),
+                images,
+            });
+        }
+        for (index, item) in self.items.iter().enumerate() {
+            if matches!(item, Item::Stopped(notice) if notice.provisional) {
+                remove.insert(index);
+            }
+        }
+        if !remove.is_empty() {
+            let old_items = std::mem::take(&mut *self.items);
+            let mut new_items = Vec::with_capacity(old_items.len().saturating_sub(remove.len()));
+            let mut remap = HashMap::new();
+            for (old_index, item) in old_items.into_iter().enumerate() {
+                if !remove.contains(&old_index) {
+                    let new_index = new_items.len();
+                    remap.insert(old_index, new_index);
+                    new_items.push(item);
+                }
+            }
+            *self.items = new_items;
+            self.accepted_users = std::mem::take(&mut self.accepted_users)
+                .into_iter()
+                .filter_map(|(old_index, at)| remap.get(&old_index).map(|&idx| (idx, at)))
+                .collect();
+            self.transcript_measurements.dirty = true;
+        }
+        if !rescued.is_empty() {
+            rescued.append(&mut self.prompt_queue.prompts);
+            self.prompt_queue.prompts = rescued;
+        }
+        if !self.prompt_queue.prompts.is_empty() {
+            self.prompt_queue.waiting_for_connection = true;
+            self.prompt_queue.paused = false;
+            self.prompt_queue.resume_after_retry = false;
+        }
+        let previous = std::mem::replace(&mut self.session_id, request_id);
+        if let Some(dir) = working_dir {
+            self.working_dir = Some(dir);
+        }
+        self.finish_response();
+        self.status = "Starting fresh session…".into();
+        self.history_loaded = false;
+        self.reconnect_response = None;
+        self.restored_transcript = false;
+        self.provisional_items = 0;
+        self.provisional_task = None;
+        self.awaiting_persisted = false;
+        if self.items.is_empty() && custom_session_title(&previous, self.title.as_ref()).is_none() {
+            self.title = "New session".into();
+        }
+        self.input
+            .update(cx, |input, cx| input.set_pending_session(true, cx));
+        cx.notify();
+        previous
     }
 
     pub(crate) fn submit_or_queue(

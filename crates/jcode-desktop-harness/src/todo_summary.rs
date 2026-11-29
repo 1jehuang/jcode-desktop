@@ -104,7 +104,7 @@ mod tests {
             feedback_loop_relevance: Some(FeedbackLoopRelevance::AcceptanceAligned),
             feedback_loop_coverage: Some(FeedbackLoopCoverage::EdgeAndIntegrationPaths),
             feedback_loop_traceability: Some(FeedbackLoopTraceability::Complete),
-            delivery_state: Some(DeliveryState::OutcomeDelivered),
+            delivery_state: Some(DeliveryState::Delivered),
             difficulty: Some(Difficulty::Involved),
             autonomy: Some(Autonomy::Stewardship),
             iteration_maturity: Some(IterationMaturity::OutcomeReached),
@@ -136,7 +136,7 @@ mod tests {
         active.feedback_loop_relevance = Some(FeedbackLoopRelevance::Synthetic);
         active.feedback_loop_coverage = Some(FeedbackLoopCoverage::Narrow);
         active.feedback_loop_traceability = Some(FeedbackLoopTraceability::Unmapped);
-        active.delivery_state = Some(DeliveryState::ChangeMade);
+        active.delivery_state = Some(DeliveryState::PartiallyDelivered);
         active.autonomy = Some(Autonomy::RequestedOnly);
         active.iteration_maturity = Some(IterationMaturity::Improving);
         let summary = aggregate(&[completed(), active.clone()]).unwrap();

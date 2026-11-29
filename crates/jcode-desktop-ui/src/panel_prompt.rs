@@ -78,6 +78,97 @@ fn prompt_number(items: &[Item], index: usize) -> Option<usize> {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PromptPosition {
+    /// Completely above the viewport, or its card top has reached/crossed y = 0.
+    AboveOrAtTop,
+    /// Card top is visible inside the viewport (`card_top > 0` and row top < viewport bottom).
+    Visible(gpui::Pixels),
+    /// Completely below the viewport.
+    Below,
+}
+
+fn prompt_for_positions(
+    positions: &[(usize, PromptPosition)],
+    at_live_end: bool,
+) -> (Option<usize>, Option<gpui::Pixels>) {
+    // A visible latest prompt at the live end must never be duplicated by a
+    // sticky overlay or keep an earlier turn's prompt pinned above it.
+    if at_live_end && matches!(positions.last(), Some((_, PromptPosition::Visible(_)))) {
+        return (None, None);
+    }
+    let Some(pinned_pos) = positions
+        .iter()
+        .rposition(|(_, pos)| matches!(pos, PromptPosition::AboveOrAtTop))
+    else {
+        return (None, None);
+    };
+    let offscreen = positions[pinned_pos].0;
+    // When scrolling through history, the next visible prompt pushes the
+    // outgoing sticky card upward cleanly instead of overlapping it.
+    let clip = positions[pinned_pos + 1..].iter().find_map(|(_, pos)| {
+        if let PromptPosition::Visible(card_top) = pos {
+            Some(*card_top)
+        } else {
+            None
+        }
+    });
+    (Some(offscreen), clip)
+}
+
+fn prompt_visibility_from_list(
+    prompt_rows: &[(usize, usize)],
+    list: &ListState,
+    row_count: usize,
+    following_tail: bool,
+) -> Option<(Option<usize>, Option<gpui::Pixels>)> {
+    if prompt_rows.is_empty() || row_count == 0 {
+        return Some((None, None));
+    }
+    let viewport = list.viewport_bounds();
+    if viewport.size.height <= px(0.) {
+        return None;
+    }
+    let top = list.logical_scroll_top();
+    let anchor_row = if top.item_ix >= row_count {
+        row_count - 1
+    } else {
+        top.item_ix
+    };
+    let painted = list.bounds_for_item(anchor_row).is_some()
+        || prompt_rows
+            .iter()
+            .any(|&(row, _)| list.bounds_for_item(row).is_some());
+    if !painted {
+        return None;
+    }
+    let at_live_end = following_tail
+        || list.bounds_for_item(row_count - 1).is_some_and(|bounds| {
+            bounds.bottom() > viewport.top() && bounds.top() < viewport.bottom()
+        });
+    let positions: Vec<(usize, PromptPosition)> = prompt_rows
+        .iter()
+        .map(|&(row, index)| {
+            let pos = if let Some(bounds) = list.bounds_for_item(row) {
+                let card_top = bounds.top() - viewport.top() + px(PROMPT_TOP_PADDING);
+                if bounds.bottom() <= viewport.top() || card_top <= px(0.) {
+                    PromptPosition::AboveOrAtTop
+                } else if bounds.top() < viewport.bottom() {
+                    PromptPosition::Visible(card_top)
+                } else {
+                    PromptPosition::Below
+                }
+            } else if top.item_ix >= row_count || row < top.item_ix {
+                PromptPosition::AboveOrAtTop
+            } else {
+                PromptPosition::Below
+            };
+            (index, pos)
+        })
+        .collect();
+    Some(prompt_for_positions(&positions, at_live_end))
+}
+
 /// The derived rows are in transcript order, regardless of hidden or inserted rows.
 fn prompt_rank(rows: &[(usize, usize)], index: usize) -> Option<(usize, usize)> {
     let rank = rows.binary_search_by_key(&index, |&(_, item)| item).ok()?;
@@ -159,9 +250,6 @@ impl Panel {
                         } else {
                             format!("prompt-content-{index}")
                         }
-                    })
-                    .when(pinned, |content| {
-                        content.max_h(px(180.)).overflow_y_scroll()
                     })
                     // Also bound rendered markdown (headings, tables, images)
                     // and wrapping in narrow chat panes, not just source length.
@@ -294,42 +382,139 @@ impl Panel {
             .into_any_element()
     }
 
-    /// A persistent flex header stays above the transcript. Its presence never
-    /// changes on scroll, so historical first rows remain reachable and there
-    /// is no scroll-dependent layout boundary or masked transcript content.
+    /// Render a sticky overlay only when a prompt has scrolled above the top
+    /// edge of the transcript viewport, never duplicating a visible prompt.
     pub(super) fn render_pinned_prompt(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let &(_, index) = self.transcript_derived.as_ref()?.prompt_rows.last()?;
-        let Item::User(text) = self.items.get(index)? else {
+        let index = self.offscreen_prompt?;
+        let item = self.items.get(index)?;
+        if !is_pinnable_prompt(item) {
+            return None;
+        }
+        let Item::User(text) = item else {
             return None;
         };
         let background = Theme::global().panel_background(self.surface_focused);
+        let viewport_height = self.transcript_list.viewport_bounds().size.height;
+        let max_height = if viewport_height > px(0.) {
+            self.offscreen_prompt_clip
+                .map(|top| (top - px(6.)).max(px(0.)))
+                .unwrap_or(viewport_height)
+                .min(viewport_height)
+        } else {
+            px(240.)
+        };
+        let prompt = div()
+            .id("pinned-latest-prompt")
+            .debug_selector(|| "pinned-latest-prompt".into())
+            .relative()
+            .w_full()
+            .min_w_0()
+            // Mask transcript ink behind the prompt. The separate fade below
+            // starts fully opaque, avoiding a hard edge where a solid backdrop
+            // meets a partially transparent shadow.
+            .bg(background)
+            .max_h(max_height)
+            .when(self.offscreen_prompt_clip.is_some(), |overlay| {
+                // Bottom alignment moves the intact outgoing card upward as the
+                // next one approaches, rather than cutting through stationary
+                // text. Keep a visible gap between both cards.
+                overlay.flex().flex_col().justify_end().overflow_hidden()
+            })
+            .when(self.offscreen_prompt_clip.is_none(), |overlay| {
+                overlay.overflow_y_scroll()
+            })
+            .occlude()
+            .px_3()
+            .text_size(px(13.5))
+            .child(self.render_user_prompt(index, text, true, window, cx));
+        let transparent = gpui::Rgba {
+            a: 0.,
+            ..background
+        };
+        let fade_height = if self.offscreen_prompt_clip.is_some() {
+            6.
+        } else {
+            18.
+        };
         Some(
             div()
-                .id("pinned-latest-prompt")
-                .debug_selector(|| "pinned-latest-prompt".into())
-                .flex_none()
-                .relative()
+                .absolute()
+                .top_0()
+                .left_0()
                 .w_full()
-                .max_w(px(1120.))
-                .mx_auto()
-                .min_w_0()
-                // Match the reading surface without overlaying transcript ink.
-                .bg(background)
-                // Do not cap against last frame's viewport: it is zero before
-                // initial layout and can be stale after resize. The compact
-                // source preview bounds the normal header independently.
-                .max_h(px(240.))
-                .overflow_y_scroll()
-                .occlude()
-                .px_3()
-                .text_size(px(13.5))
-                .child(self.render_user_prompt(index, text, true, window, cx))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .max_w(px(1120.))
+                        .mx_auto()
+                        .child(prompt)
+                        // Outside the prompt's scroll clip so the soft edge
+                        // remains visible without changing transcript layout.
+                        .child(
+                            div()
+                                .debug_selector(|| "pinned-prompt-fade".into())
+                                .absolute()
+                                .left_0()
+                                .bottom(px(-fade_height))
+                                .w_full()
+                                .h(px(fade_height))
+                                .bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(background, 0.),
+                                    gpui::linear_color_stop(transparent, 1.),
+                                )),
+                        ),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// Read visibility after the list paints from ListState's measured bounds.
+    /// Measuring during render would still describe the previous frame.
+    pub(super) fn prompt_visibility_observer(
+        &self,
+        prompt_rows: Arc<Vec<(usize, usize)>>,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let panel = cx.entity().downgrade();
+        let list = self.transcript_list.clone();
+        let following_tail = self.stick_to_bottom;
+        let row_count = self.transcript_list.item_count();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, _, cx| {
+                let Some((offscreen, clip)) =
+                    prompt_visibility_from_list(&prompt_rows, &list, row_count, following_tail)
+                else {
+                    return;
+                };
+                cx.defer(move |cx| {
+                    // Read first: an update counts as a change for retained views.
+                    let Some(entity) = panel.upgrade() else {
+                        return;
+                    };
+                    let current = entity.read(cx);
+                    if current.offscreen_prompt == offscreen
+                        && current.offscreen_prompt_clip == clip
+                    {
+                        return;
+                    }
+                    entity.update(cx, |panel, cx| {
+                        panel.offscreen_prompt = offscreen;
+                        panel.offscreen_prompt_clip = clip;
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
 }
 
@@ -383,42 +568,21 @@ mod tests {
                 cx.notify();
             });
             vcx.run_until_parked();
-            let compact = vcx.debug_bounds("pinned-user-prompt-0").unwrap();
+            // A visible prompt must not also render as a duplicate pinned header.
+            assert!(vcx.debug_bounds("pinned-latest-prompt").is_none());
+            let compact = vcx.debug_bounds("user-prompt-0").unwrap();
             assert!(compact.size.height < px(180.));
             let inline_toggle = vcx.debug_bounds("prompt-expand-0").unwrap();
             vcx.simulate_click(inline_toggle.center(), gpui::Modifiers::default());
             vcx.run_until_parked();
-            assert_eq!(vcx.debug_bounds("pinned-user-prompt-0").unwrap(), compact);
+            assert!(
+                vcx.debug_bounds("user-prompt-0").unwrap().size.height > compact.size.height
+            );
             panel.read_with(vcx, |panel, _| {
                 assert!(panel.expanded_prompts.contains(&(0, false)));
                 assert!(!panel.expanded_prompts.contains(&(0, true)));
             });
-            let inline_toggle = vcx.debug_bounds("prompt-expand-0").unwrap();
-            vcx.simulate_click(inline_toggle.center(), gpui::Modifiers::default());
-            vcx.run_until_parked();
-            let toggle = vcx.debug_bounds("pinned-prompt-expand-0").unwrap();
-            vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
-            vcx.run_until_parked();
-            assert!(
-                vcx.debug_bounds("pinned-user-prompt-0")
-                    .unwrap()
-                    .size
-                    .height
-                    > compact.size.height
-            );
-            panel.read_with(vcx, |panel, _| {
-                assert!(panel.expanded_prompts.contains(&(0, true)));
-                assert!(matches!(&panel.items[0], Item::User(original) if original == &text));
-            });
-            let toggle = vcx.debug_bounds("pinned-prompt-expand-0").unwrap();
-            vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
-            vcx.run_until_parked();
-            assert_eq!(
-                vcx.debug_bounds("pinned-user-prompt-0").unwrap().size,
-                compact.size
-            );
             panel.update(vcx, |panel, cx| {
-                panel.expanded_prompts.insert((0, false));
                 panel
                     .items
                     .extend((0..40).map(|n| Item::Assistant(format!("Response {n}"))));
@@ -442,7 +606,8 @@ mod tests {
                     > compact.size.height
             );
             panel.read_with(vcx, |panel, _| {
-                assert!(panel.expanded_prompts.contains(&(0, true)))
+                assert!(panel.expanded_prompts.contains(&(0, true)));
+                assert!(matches!(&panel.items[0], Item::User(original) if original == &text));
             });
             let toggle = vcx.debug_bounds("pinned-prompt-expand-0").unwrap();
             vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
@@ -475,8 +640,9 @@ mod tests {
                 cx.notify();
             });
             vcx.run_until_parked();
+            assert!(vcx.debug_bounds("pinned-latest-prompt").is_none());
             // The clip box adds 4px of fill padding above and below the text.
-            let content = vcx.debug_bounds("pinned-prompt-content-0").unwrap();
+            let content = vcx.debug_bounds("prompt-content-0").unwrap();
             let line_height = 13.5 * 1.55;
             let lines = (f32::from(content.size.height) - 8.) / line_height;
             assert!(
@@ -485,7 +651,7 @@ mod tests {
             );
             assert!(lines.round() as usize <= COLLAPSED_PROMPT_LINES);
             // The clip box is cancelled by margins, so the card still hugs text.
-            let card = vcx.debug_bounds("pinned-user-prompt-0").unwrap();
+            let card = vcx.debug_bounds("user-prompt-0").unwrap();
             assert!(card.left() <= content.left() + px(0.5));
         }
     }
@@ -564,9 +730,17 @@ mod tests {
         }
     }
 
-    fn assert_number_geometry(vcx: &mut gpui::VisualTestContext, card: gpui::Bounds<gpui::Pixels>) {
+    fn assert_number_geometry(
+        vcx: &mut gpui::VisualTestContext,
+        card: gpui::Bounds<gpui::Pixels>,
+        pinned: bool,
+    ) {
         let number = vcx
-            .debug_bounds("pinned-prompt-number-0-1")
+            .debug_bounds(if pinned {
+                "pinned-prompt-number-0-1"
+            } else {
+                "prompt-number-0-1"
+            })
             .expect("genuine prompt is numbered");
         assert_eq!(
             card.left() - number.right(),
@@ -576,7 +750,13 @@ mod tests {
         assert_eq!(number.top(), card.top() + px(4.));
         assert_eq!(number.size, gpui::size(px(20.), px(20.)));
         assert!(number.left() >= vcx.debug_bounds("transcript").unwrap().left());
-        let content = vcx.debug_bounds("pinned-prompt-content-0").unwrap();
+        let content = vcx
+            .debug_bounds(if pinned {
+                "pinned-prompt-content-0"
+            } else {
+                "prompt-content-0"
+            })
+            .unwrap();
         assert!(
             number.right() < content.left(),
             "number never overlaps prompt content"
@@ -692,6 +872,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn prompt_for_positions_never_duplicates_visible_prompts_and_clips_history() {
+        use PromptPosition::*;
+        assert_eq!(prompt_for_positions(&[], false), (None, None));
+        assert_eq!(prompt_for_positions(&[(0, Visible(px(10.)))], true), (None, None));
+        assert_eq!(prompt_for_positions(&[(0, Visible(px(10.)))], false), (None, None));
+        assert_eq!(prompt_for_positions(&[(0, AboveOrAtTop)], true), (Some(0), None));
+        assert_eq!(
+            prompt_for_positions(&[(0, AboveOrAtTop), (10, Visible(px(120.)))], true),
+            (None, None)
+        );
+        assert_eq!(
+            prompt_for_positions(&[(0, AboveOrAtTop), (10, Visible(px(120.)))], false),
+            (Some(0), Some(px(120.)))
+        );
+        assert_eq!(
+            prompt_for_positions(&[(0, AboveOrAtTop), (10, AboveOrAtTop), (20, Below)], false),
+            (Some(10), None)
+        );
+    }
+
     #[gpui::test]
     fn sticky_card_keeps_original_geometry_at_partial_scroll_threshold(
         cx: &mut gpui::TestAppContext,
@@ -730,22 +931,25 @@ mod tests {
                     cx.notify();
                 });
                 vcx.run_until_parked();
-                let original = vcx.debug_bounds("pinned-user-prompt-0").unwrap();
-                assert_number_geometry(vcx, original);
+                assert!(
+                    vcx.debug_bounds("pinned-latest-prompt").is_none(),
+                    "visible prompt at top of transcript must not be duplicated"
+                );
+                let original = vcx.debug_bounds("user-prompt-0").unwrap();
+                assert_number_geometry(vcx, original, false);
                 let viewport = vcx.debug_bounds("transcript").unwrap();
-                assert_eq!(original.bottom(), viewport.top());
-                let inline = vcx.debug_bounds("user-prompt-0").unwrap();
-                assert!(
-                    inline.top() >= viewport.top(),
-                    "first historical row is not masked by the header"
-                );
-                assert!(
-                    inline.size.height > px(0.),
-                    "original row is visible, not a blank spacer"
-                );
+                assert_eq!(original.top(), viewport.top() + px(PROMPT_TOP_PADDING));
                 // Cross in both directions, including an exactly aligned card,
                 // fractional pixel offsets, and a still mostly visible row.
-                for offset in [9.5, 10., 10.5, 15., 10., 9.5, 0.] {
+                for (offset, expected_pinned) in [
+                    (9.5, false),
+                    (10., true),
+                    (10.5, true),
+                    (15., true),
+                    (10., true),
+                    (9.5, false),
+                    (0., false),
+                ] {
                     panel.update(vcx, |panel, cx| {
                         panel.transcript_list.scroll_to(gpui::ListOffset {
                             item_ix: 0,
@@ -754,23 +958,24 @@ mod tests {
                         cx.notify();
                     });
                     vcx.run_until_parked();
-                    let card = vcx
-                        .debug_bounds("pinned-user-prompt-0")
-                        .expect("card never disappears");
-                    assert_number_geometry(vcx, card);
-                    assert_eq!(
-                        card.size, original.size,
-                        "sticky markdown has identical size at width {width}, offset {offset}"
-                    );
-                    assert_eq!(card.left(), original.left(), "no horizontal jump");
-                    assert_eq!(
-                        card.top(),
-                        original.top(),
-                        "latest card stays above transcript"
-                    );
                     assert_eq!(vcx.debug_bounds("transcript").unwrap(), viewport);
-                    assert_eq!(vcx.debug_bounds("pinned-latest-prompt").is_some(), true);
-                    if let Some(pinned) = vcx.debug_bounds("pinned-latest-prompt") {
+                    assert_eq!(
+                        vcx.debug_bounds("pinned-latest-prompt").is_some(),
+                        expected_pinned,
+                        "pin state mismatch at width {width}, offset {offset}"
+                    );
+                    if expected_pinned {
+                        let card = vcx
+                            .debug_bounds("pinned-user-prompt-0")
+                            .expect("pinned card paints");
+                        assert_number_geometry(vcx, card, true);
+                        assert_eq!(
+                            card.size, original.size,
+                            "sticky markdown has identical size at width {width}, offset {offset}"
+                        );
+                        assert_eq!(card.left(), original.left(), "no horizontal jump");
+                        assert_eq!(card.top(), viewport.top(), "sticky card aligns to viewport top");
+                        let pinned = vcx.debug_bounds("pinned-latest-prompt").unwrap();
                         assert_eq!(pinned.top(), card.top(), "no banner padding above the card");
                         assert_eq!(
                             pinned.size.height, card.size.height,
@@ -810,10 +1015,12 @@ mod tests {
                     cx.notify();
                 });
                 vcx.run_until_parked();
-                let card = vcx
-                    .debug_bounds("pinned-user-prompt-0")
-                    .expect("prompt paints");
-                assert_number_geometry(vcx, card);
+                assert!(
+                    vcx.debug_bounds("pinned-latest-prompt").is_none(),
+                    "single visible prompt must not be duplicated"
+                );
+                let card = vcx.debug_bounds("user-prompt-0").expect("prompt paints");
+                assert_number_geometry(vcx, card, false);
                 let viewport = vcx.debug_bounds("transcript").unwrap();
                 assert!(card.left() >= viewport.left());
                 assert!(
@@ -868,6 +1075,9 @@ mod tests {
                     panel.update(vcx, |panel, cx| {
                         *panel.items = (1..count).map(|_| Item::User("Earlier".into())).collect();
                         panel.items.push(Item::User(text.clone()));
+                        for i in 0..40 {
+                            panel.items.push(Item::Assistant(format!("Reply {i}")));
+                        }
                         panel.stick_to_bottom = true;
                         panel.transcript_list.scroll_to_end();
                         cx.notify();
@@ -897,7 +1107,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn initial_header_and_tall_attachment_never_leave_a_gap(cx: &mut gpui::TestAppContext) {
+    fn tall_attachment_pins_scrolled_prompt_without_duplicating_visible_prompts(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(64, 2048, image::Rgba([240, 20, 60, 255]))
             .write_to(&mut bytes, image::ImageFormat::Png)
@@ -910,7 +1122,7 @@ mod tests {
             source: jcode_sdk::RenderedImageSource::UserInput,
             anchor: None,
         });
-        let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let (panel, vcx) = cx.add_window_view(|_, cx| {
             let mut panel = Panel::new(
                 "attachment-header".into(),
                 None,
@@ -924,116 +1136,62 @@ mod tests {
                 Item::User("Latest prompt below the attachment".into()),
                 Item::Assistant("Answer".into()),
             ];
-            assert_eq!(panel.offscreen_prompt, None);
-            assert_eq!(panel.transcript_list.viewport_bounds().size.height, px(0.));
-            panel.transcript_derived(cx);
-            assert!(
-                panel.render_pinned_prompt(window, cx).is_some(),
-                "initial render needs no visibility observation"
-            );
+            for i in 0..30 {
+                panel
+                    .items
+                    .push(Item::Assistant(format!("Follow-up paragraph {i}")));
+            }
             panel
         });
         let handle = vcx.update(|window, _| window.window_handle());
         vcx.simulate_window_resize(handle, gpui::size(px(600.), px(500.)));
-        for row in [0, 1, 2, 0] {
-            panel.update(vcx, |panel, cx| {
-                panel.stick_to_bottom = false;
-                panel.transcript_list.scroll_to(gpui::ListOffset {
-                    item_ix: row,
-                    offset_in_item: px(0.),
-                });
-                // Reproduce stale observer data that previously clipped the
-                // complete header when another prompt entered the viewport.
-                panel.offscreen_prompt_clip = Some(px(0.));
-                cx.notify();
-            });
-            vcx.run_until_parked();
-            let header = vcx.debug_bounds("pinned-latest-prompt").unwrap();
-            assert_eq!(
-                header.bottom(),
-                vcx.debug_bounds("transcript").unwrap().top()
-            );
-            assert!(header.size.height > px(0.) && header.size.height < px(100.));
-            let card = vcx.debug_bounds("pinned-user-prompt-2").unwrap();
-            assert_eq!(card.top(), header.top());
-            assert!(card.bottom() <= header.bottom());
-            panel.read_with(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, Some(2)));
-        }
-        panel.update(vcx, |panel, cx| {
-            panel.items.push(Item::User("Just submitted".into()));
-            panel.offscreen_prompt = Some(0);
-            cx.notify();
-        });
-        vcx.run_until_parked();
-        assert_eq!(
-            vcx.debug_bounds("pinned-user-prompt-4").unwrap().top(),
-            vcx.debug_bounds("pinned-latest-prompt").unwrap().top()
-        );
-    }
 
-    #[gpui::test]
-    fn latest_header_survives_native_scroll_and_new_prompt(cx: &mut gpui::TestAppContext) {
-        let (panel, vcx) = cx.add_window_view(|_, cx| {
-            Panel::new(
-                "persistent-latest".into(),
-                None,
-                None,
-                crate::harness::spawn_inert(),
-                cx,
-            )
-        });
-        let handle = vcx.update(|window, _| window.window_handle());
-        vcx.simulate_window_resize(handle, gpui::size(px(600.), px(500.)));
-        panel.update(vcx, |panel, cx| {
-            for turn in 0..3 {
-                panel.items.push(Item::User(format!("Prompt {turn}")));
-                for n in 0..40 {
-                    panel.items.push(Item::Assistant(format!("Response {n}")));
-                }
-            }
-            cx.notify();
-        });
+        // At the live end with a long response, prompt 2 is offscreen and pinned.
         vcx.run_until_parked();
-        let viewport = vcx.debug_bounds("transcript").unwrap();
-        let header = vcx.debug_bounds("pinned-latest-prompt").unwrap();
-        assert!(header.size.height > px(0.));
-        for delta in [180., 2400., 2400., -180., -2400.] {
-            vcx.simulate_event(gpui::ScrollWheelEvent {
-                position: viewport.center(),
-                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
-                modifiers: Default::default(),
-                touch_phase: gpui::TouchPhase::Moved,
-            });
-            vcx.run_until_parked();
-            scroll_momentum_tests::settle(vcx);
-            assert_eq!(vcx.debug_bounds("pinned-latest-prompt").unwrap(), header);
-            assert_eq!(
-                vcx.debug_bounds("pinned-user-prompt-82").unwrap().top(),
-                header.top()
-            );
-            assert_eq!(vcx.debug_bounds("transcript").unwrap(), viewport);
-            panel.read_with(vcx, |panel, _| {
-                assert_eq!(panel.offscreen_prompt, Some(82));
-                assert_eq!(panel.offscreen_prompt_clip, None);
-            });
-        }
+        panel.read_with(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, Some(2)));
+
+        // Scrolled to prompt 2 directly: prompt 2 is visible, so nothing pins.
         panel.update(vcx, |panel, cx| {
             panel.stick_to_bottom = false;
-            panel.items.push(Item::User("Newest prompt".into()));
+            panel.transcript_list.scroll_to(gpui::ListOffset {
+                item_ix: 2,
+                offset_in_item: px(0.),
+            });
             cx.notify();
         });
         vcx.run_until_parked();
         assert_eq!(
-            vcx.debug_bounds("pinned-user-prompt-123").unwrap().top(),
-            header.top()
+            panel.read_with(vcx, |panel, _| panel.offscreen_prompt),
+            Some(0)
         );
-        panel.read_with(vcx, |panel, _| {
-            assert_eq!(panel.offscreen_prompt, Some(123))
+
+        // Scrolled to the tall attachment between prompts: earlier prompt 0 pins.
+        panel.update(vcx, |panel, cx| {
+            panel.stick_to_bottom = false;
+            panel.transcript_list.scroll_to(gpui::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
         });
+        vcx.run_until_parked();
+        let header = vcx.debug_bounds("pinned-latest-prompt").unwrap();
+        assert_eq!(header.top(), vcx.debug_bounds("transcript").unwrap().top());
+        assert!(header.size.height > px(0.) && header.size.height < px(100.));
+        panel.read_with(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, Some(0)));
+
+        // Scrolled back to row 0: prompt 0 is visible so the pin disappears.
+        panel.update(vcx, |panel, cx| {
+            panel.stick_to_bottom = false;
+            panel.transcript_list.scroll_to(gpui::ListOffset::default());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("pinned-latest-prompt").is_none());
     }
 
     #[gpui::test]
-    fn scrolling_history_keeps_latest_turn(cx: &mut gpui::TestAppContext) {
+    fn scrolling_history_tracks_active_turn_and_unpins_at_top(cx: &mut gpui::TestAppContext) {
         let (panel, vcx) = cx.add_window_view(|_, cx| {
             Panel::new(
                 "historical-prompts".into(),
@@ -1043,6 +1201,8 @@ mod tests {
                 cx,
             )
         });
+        let handle = vcx.update(|window, _| window.window_handle());
+        vcx.simulate_window_resize(handle, gpui::size(px(600.), px(500.)));
         panel.update(vcx, |panel, cx| {
             for turn in 0..3 {
                 panel.items.push(Item::User(format!("Prompt {turn}")));
@@ -1055,8 +1215,8 @@ mod tests {
             cx.notify();
         });
         vcx.run_until_parked();
-        panel.update(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, Some(82)));
-        for (row, expected) in [(50, Some(82)), (10, Some(82)), (0, Some(82))] {
+        panel.read_with(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, Some(82)));
+        for (row, expected) in [(50, Some(41)), (10, Some(0)), (0, None)] {
             panel.update(vcx, |panel, cx| {
                 panel.stick_to_bottom = false;
                 panel.transcript_list.scroll_to(gpui::ListOffset {
@@ -1066,7 +1226,7 @@ mod tests {
                 cx.notify();
             });
             vcx.run_until_parked();
-            panel.update(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, expected));
+            panel.read_with(vcx, |panel, _| assert_eq!(panel.offscreen_prompt, expected));
         }
     }
 
@@ -1100,9 +1260,9 @@ mod tests {
         });
         vcx.run_until_parked();
         let viewport = vcx.debug_bounds("transcript").unwrap();
-        assert!(vcx.debug_bounds("pinned-latest-prompt").is_some());
+        assert!(vcx.debug_bounds("pinned-latest-prompt").is_none());
 
-        for (delta, expected_pin) in [(-4., true), (4., true)] {
+        for (delta, expected_pin) in [(-4., true), (4., false)] {
             let mut crossed = false;
             for _ in 0..80 {
                 let before = vcx.debug_bounds("transcript-row-1").unwrap().top();
@@ -1158,9 +1318,12 @@ mod tests {
             cx.notify();
         });
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("pinned-latest-prompt").is_some());
+        assert!(
+            vcx.debug_bounds("pinned-latest-prompt").is_none(),
+            "first visible prompt must appear once, never duplicated by a pinned header"
+        );
 
-        // With no todos, a long response still pins the offscreen prompt.
+        // With no todos, a long response pins the offscreen prompt.
         panel.update(vcx, |panel, cx| {
             for i in 0..40 {
                 panel
@@ -1192,12 +1355,16 @@ mod tests {
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("pinned-latest-prompt").is_some());
 
+        // A newly submitted prompt visible at the live end unpins the old one.
         panel.update(vcx, |panel, cx| {
             panel.items.push(Item::User("A new visible prompt".into()));
             cx.notify();
         });
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("pinned-latest-prompt").is_some());
+        assert!(
+            vcx.debug_bounds("pinned-latest-prompt").is_none(),
+            "newly submitted visible prompt must not show a duplicate or stale pinned header"
+        );
     }
 
     #[gpui::test]
@@ -1234,12 +1401,9 @@ mod tests {
             px(8.),
             "todo breathing room belongs above the whole viewport"
         );
-        assert_eq!(prompt.bottom(), transcript.top());
+        assert_eq!(prompt.top(), transcript.top());
         assert!(prompt.bottom() < transcript.bottom());
-        assert!(
-            vcx.debug_bounds("pinned-prompt-fade").is_none(),
-            "no overlay masks transcript content"
-        );
+        assert!(vcx.debug_bounds("pinned-prompt-fade").is_some());
 
         // Workspace selection, not keyboard focus, chooses the reading surface.
         // Switching it must invalidate cached rendering without moving the card.
@@ -1248,28 +1412,15 @@ mod tests {
             vcx.run_until_parked();
             panel.update(vcx, |panel, _| assert_eq!(panel.surface_focused, focused));
             assert_eq!(vcx.debug_bounds("pinned-latest-prompt").unwrap(), prompt);
-            assert!(vcx.debug_bounds("pinned-prompt-fade").is_none());
+            assert!(vcx.debug_bounds("pinned-prompt-fade").is_some());
         }
 
-        panel.update(vcx, |_, cx| cx.notify());
-        vcx.run_until_parked();
-        let todos = vcx.debug_bounds("pinned-todo-card").unwrap();
-        let prompt = vcx.debug_bounds("pinned-latest-prompt").unwrap();
-        assert_eq!(
-            prompt.top() - todos.bottom(),
-            px(8.),
-            "expanded todo has the same gap"
-        );
-        assert_eq!(
-            prompt.bottom(),
-            vcx.debug_bounds("transcript").unwrap().top()
-        );
-
+        // Making the window tall enough that row 0 fits unpins the prompt.
         vcx.simulate_window_resize(handle, gpui::size(px(600.), px(1600.)));
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("pinned-latest-prompt").is_some());
+        assert!(vcx.debug_bounds("pinned-latest-prompt").is_none());
         assert!(vcx.debug_bounds("pinned-todo-card").is_some());
-        assert!(vcx.debug_bounds("pinned-prompt-fade").is_none());
+
         panel.update(vcx, |panel, cx| {
             panel.items.retain(|item| !matches!(item, Item::Todos(_)));
             cx.notify();
@@ -1279,10 +1430,7 @@ mod tests {
         assert!(vcx.debug_bounds("pinned-todo-card").is_none());
         let prompt = vcx.debug_bounds("pinned-latest-prompt").unwrap();
         assert_eq!(prompt.top(), px(8.), "no-todo prompt keeps a top gap");
-        assert_eq!(
-            prompt.bottom(),
-            vcx.debug_bounds("transcript").unwrap().top()
-        );
+        assert_eq!(prompt.top(), vcx.debug_bounds("transcript").unwrap().top());
     }
 
     #[gpui::test]
@@ -1299,20 +1447,24 @@ mod tests {
         let handle = vcx.update(|window, _| window.window_handle());
         vcx.simulate_window_resize(handle, gpui::size(px(1600.), px(800.)));
         panel.update(vcx, |panel, cx| {
-            *panel.items = vec![
-                Item::User("Check the centered alignment on a wide window.".into()),
-                Item::Assistant("Aligned with the 1120px transcript column.".into()),
-            ];
+            *panel.items = vec![Item::User(
+                "Check the centered alignment on a wide window.".into(),
+            )];
+            for i in 0..40 {
+                panel
+                    .items
+                    .push(Item::Assistant(format!("Aligned paragraph {i}.")));
+            }
             cx.notify();
         });
         vcx.run_until_parked();
 
         let prompt = vcx
             .debug_bounds("pinned-latest-prompt")
-            .expect("pinned prompt should render");
+            .expect("pinned prompt should render once scrolled offscreen");
         let row = vcx
-            .debug_bounds("transcript-row-0")
-            .expect("first transcript row should render");
+            .debug_bounds("transcript-row-40")
+            .expect("visible transcript row should render");
 
         assert_eq!(
             prompt.size.width,

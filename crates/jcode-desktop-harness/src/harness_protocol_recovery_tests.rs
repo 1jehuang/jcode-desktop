@@ -61,3 +61,165 @@ fn protocol_failure_during_connect_stops_after_one_attempt() {
         Ok(Update::CommandFailed { .. })
     ));
 }
+
+fn unknown_session_server(
+    reject_attach: bool,
+    reject_send: bool,
+) -> (JcodeClient, UnixStream, std::thread::JoinHandle<()>) {
+    let (socket, server) = UnixStream::pair().unwrap();
+    let shutdown_handle = server.try_clone().unwrap();
+    let mut reader = BufReader::new(server.try_clone().unwrap());
+    let mut writer = server;
+    let handle = std::thread::spawn(move || {
+        while let Ok(frame) = read_frame::<_, ClientFrame>(&mut reader) {
+            let event = match &frame.request {
+                ApiRequest::Hello { .. } => ApiEvent::HelloOk {
+                    version: jcode_sdk::api::API_VERSION_MAJOR,
+                    server: "unknown-session-test".into(),
+                    capabilities: vec![],
+                },
+                ApiRequest::Ping => ApiEvent::Pong,
+                ApiRequest::AttachSession { session_id, .. } if reject_attach => ApiEvent::Error {
+                    code: jcode_sdk::api::ErrorCode::UnknownSession,
+                    message: format!(
+                        "Unknown session '{session_id}' or session could not be loaded for attachment: No such file or directory (os error 2)"
+                    ),
+                },
+                ApiRequest::AttachSession { session_id, .. } => ApiEvent::Attached {
+                    session: info(session_id),
+                },
+                ApiRequest::GetHistory { session_id, .. } => ApiEvent::History {
+                    session_id: session_id.clone(),
+                    messages: vec![],
+                    images: vec![],
+                },
+                ApiRequest::GetRuntimeInfo { session_id } => ApiEvent::RuntimeInfo {
+                    session_id: session_id.clone(),
+                    provider: None,
+                    model: None,
+                    routes: vec![],
+                    reasoning_effort: None,
+                    auth_method: None,
+                    account_label: None,
+                },
+                ApiRequest::SendMessage { session_id, .. } if reject_send => ApiEvent::Error {
+                    code: jcode_sdk::api::ErrorCode::UnknownSession,
+                    message: format!("Unknown session '{session_id}'"),
+                },
+                ApiRequest::DetachSession { .. } => ApiEvent::Ok,
+                _ => ApiEvent::Ok,
+            };
+            if write_frame(&mut writer, &ServerFrame::reply(frame.id, event)).is_err() {
+                break;
+            }
+        }
+    });
+    let client = JcodeClient::connect_with(
+        Box::new(Transport(socket)),
+        ConnectOptions {
+            ensure_runtime: false,
+            request_timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (client, shutdown_handle, handle)
+}
+
+#[test]
+fn unknown_session_during_attach_emits_session_missing_and_stops_immediately() {
+    for ui_id in [
+        "session_mosquito_missing".to_owned(),
+        remote::namespace("desktop", "session_mosquito_missing"),
+    ] {
+        let (_commands, rx) = channel();
+        let (tx, updates) = update_channel();
+        let mut attempts = 0;
+        let mut servers = Vec::new();
+        session_worker_with_connector(ui_id.clone(), rx, tx, None, |_| {
+            attempts += 1;
+            assert_eq!(attempts, 1, "unknown_session must not retry attach in a loop");
+            let (client, shutdown, server) = unknown_session_server(true, false);
+            servers.push((shutdown, server));
+            Ok(client)
+        });
+        assert_eq!(attempts, 1);
+        let mut missing = false;
+        while let Ok(update) = updates.try_recv() {
+            match update {
+                Update::SessionMissing { session_id, reason } => {
+                    assert_eq!(session_id, ui_id);
+                    assert!(reason.contains("Unknown session"), "reason: {reason}");
+                    missing = true;
+                }
+                Update::SessionLost { reason, .. } => {
+                    panic!("unknown_session must not emit SessionLost reconnect banner: {reason}");
+                }
+                _ => {}
+            }
+        }
+        assert!(missing, "worker must emit Update::SessionMissing");
+        for (shutdown, server) in servers {
+            let _ = shutdown.shutdown(std::net::Shutdown::Both);
+            let _ = server.join();
+        }
+    }
+}
+
+#[test]
+fn unknown_session_during_send_verifies_via_attach_and_emits_session_missing() {
+    let (initial_client, initial_shutdown, initial_server) = unknown_session_server(false, true);
+    let (commands, rx) = channel();
+    let (tx, updates) = update_channel();
+    let (done_tx, done) = channel();
+    let reconnects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reconnects_worker = reconnects.clone();
+    let worker = std::thread::spawn(move || {
+        let mut servers = Vec::new();
+        session_worker_with_connector(
+            "session_evicted".into(),
+            rx,
+            tx,
+            Some(initial_client),
+            |_| {
+                reconnects_worker.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (client, shutdown, server) = unknown_session_server(true, false);
+                servers.push((shutdown, server));
+                Ok(client)
+            },
+        );
+        for (shutdown, server) in servers {
+            let _ = shutdown.shutdown(std::net::Shutdown::Both);
+            let _ = server.join();
+        }
+        let _ = done_tx.send(());
+    });
+    wait_update(&updates, |u| matches!(u, Update::SessionConnected { .. }));
+    commands
+        .send(SessionCommand::Send {
+            content: "hi".into(),
+            images: vec![],
+        })
+        .unwrap();
+    done.recv_timeout(Duration::from_secs(3))
+        .expect("worker must stop after confirming missing session");
+    worker.join().unwrap();
+    let _ = initial_shutdown.shutdown(std::net::Shutdown::Both);
+    let _ = initial_server.join();
+    assert_eq!(reconnects.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let mut saw_missing = false;
+    while let Ok(update) = updates.try_recv() {
+        match update {
+            Update::SessionMissing { session_id, .. } => {
+                assert_eq!(session_id, "session_evicted");
+                saw_missing = true;
+            }
+            Update::SendFailed { reason, .. } => {
+                panic!("missing session send must heal instead of SendFailed: {reason}");
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_missing, "worker must emit Update::SessionMissing");
+}

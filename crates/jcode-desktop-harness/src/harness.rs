@@ -149,6 +149,13 @@ pub enum Update {
         session_id: String,
         reason: String,
     },
+    /// The runtime reported `unknown_session` for this session (it no longer
+    /// exists in memory or on disk). The worker stopped reconnecting so the UI
+    /// can seamlessly heal by starting a fresh replacement session.
+    SessionMissing {
+        session_id: String,
+        reason: String,
+    },
     /// A per-session connection was established again.
     SessionConnected {
         session_id: String,
@@ -1945,18 +1952,19 @@ fn session_worker_with_transports(
 /// Longest wait between reconnect attempts for a session that keeps failing.
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 
-/// Exponential backoff for a failing session reconnect.
-///
-/// A panel whose session the daemon no longer knows (`unknown_session`) used to
-/// retry every 300 ms forever. Four such panels made ~40k attach attempts in an
-/// hour, each one a fresh bridge connection with its own translation state and
-/// daemon subscribe. Transport failures still retry promptly at first, so a
-/// restarting runtime reconnects fast, but everything backs off to 30 s.
-fn next_reconnect_delay(current: Duration, error: &jcode_sdk::Error) -> Duration {
-    let unknown_session = matches!(
+fn is_unknown_session(error: &jcode_sdk::Error) -> bool {
+    matches!(
         error.kind,
         jcode_sdk::ErrorKind::Harness(jcode_sdk::api::ErrorCode::UnknownSession)
-    );
+    )
+}
+
+/// Exponential backoff for a failing session reconnect.
+///
+/// Transport failures retry promptly at first so a restarting runtime
+/// reconnects fast, then back off to 30 s.
+fn next_reconnect_delay(current: Duration, error: &jcode_sdk::Error) -> Duration {
+    let unknown_session = is_unknown_session(error);
     let next = if unknown_session {
         current.saturating_mul(4)
     } else {
@@ -2046,6 +2054,16 @@ fn session_worker_with_connector(
         let events = client.events(None);
         if !already_attached && let Err(error) = client.attach_session(real_id) {
             if disconnect::report_protocol_failure(&error, &session_id, &updates) {
+                return;
+            }
+            if is_unknown_session(&error) {
+                eprintln!(
+                    "jcode desktop: session {session_id} missing on runtime ({error}); requesting replacement"
+                );
+                let _ = updates.send(Update::SessionMissing {
+                    session_id: session_id.clone(),
+                    reason: error.to_string(),
+                });
                 return;
             }
             if should_log_reconnect(failed_attempts) {
@@ -2197,10 +2215,21 @@ fn session_worker_with_connector(
                             if queue_wrong_session_retry(
                                 &error.to_string(),
                                 &mut pending,
-                                retry_content,
-                                retry_images,
+                                retry_content.clone(),
+                                retry_images.clone(),
                             ) {
                                 lost("session connection changed; reconnecting".into());
+                                continue 'reconnect;
+                            }
+                            if is_unknown_session(&error) {
+                                // The session disappeared after attach. Re-queue and
+                                // reattach: if persisted on disk, attach reloads it
+                                // and replays the prompt; if truly gone, attach emits
+                                // SessionMissing so the panel heals in place.
+                                pending.push_front(SessionCommand::Send {
+                                    content: retry_content,
+                                    images: retry_images,
+                                });
                                 continue 'reconnect;
                             }
                             let _ = updates.send(Update::SendFailed {
@@ -2498,6 +2527,18 @@ fn session_worker_with_connector(
                 reported_disconnected_events = false;
                 if recover_async_attachment_mismatch(&event, &mut unaccepted_sends, &mut pending) {
                     lost("session connection changed; reconnecting".into());
+                    continue 'reconnect;
+                }
+                if matches!(
+                    event,
+                    ApiEvent::Error {
+                        code: jcode_sdk::api::ErrorCode::UnknownSession,
+                        ..
+                    }
+                ) {
+                    while let Some(submission) = unaccepted_sends.pop_back() {
+                        pending.push_front(submission);
+                    }
                     continue 'reconnect;
                 }
                 // The API bridge emits this event immediately before closing its
