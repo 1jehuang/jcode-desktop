@@ -1237,19 +1237,26 @@ fn styled_line_layout(
             })
             .into_any_element()
     };
-    let selectable = text_selection::selectable_with_prefix(
+    if avatar {
+        for range in &mut inline.code_ranges {
+            *range = shift(range.clone());
+        }
+    }
+    let code = inline.code_ranges;
+    let underlay = (!code.is_empty()).then(|| {
+        move |layout: &gpui::TextLayout, window: &mut gpui::Window| {
+            crate::markdown_inline_code::paint(layout, &code, window, |_| {});
+        }
+    });
+    let selectable = text_selection::selectable_with_underlay(
         selection.clone(),
         key,
         inline.plain,
         layout.clone(),
         child,
         prefix.len(),
+        underlay,
         cx,
-    );
-    let selectable = crate::markdown_inline_code::wrap(
-        selectable,
-        layout.clone(),
-        inline.code_ranges.iter().cloned().map(shift).collect(),
     );
     // The selectable leaf already establishes a relative containing block.
     // Only an avatar needs another one for its absolutely positioned overlay.

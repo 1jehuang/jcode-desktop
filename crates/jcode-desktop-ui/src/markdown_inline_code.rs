@@ -1,7 +1,7 @@
 //! Rounded inline-code fills, painted behind the original selectable text.
 use std::ops::Range;
 
-use gpui::{Bounds, Pixels, TextAlign, TextLayout, canvas, div, point, prelude::*, px, size};
+use gpui::{Bounds, Pixels, TextAlign, TextLayout, Window, point, px, size};
 
 use crate::theme::Theme;
 
@@ -9,33 +9,18 @@ use crate::theme::Theme;
 // selectable/copyable code or changing the paragraph's native wrap positions.
 const HORIZONTAL_PADDING: f32 = 3.0;
 
-pub(super) fn wrap(
-    child: gpui::AnyElement,
-    layout: TextLayout,
-    ranges: Vec<Range<usize>>,
-) -> gpui::AnyElement {
-    if ranges.is_empty() {
-        return child;
-    }
-    div()
-        .relative()
-        .min_w_0()
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    for bounds in backgrounds(&layout, &ranges, window.text_style().text_align) {
-                        let mut quad = gpui::fill(bounds, Theme::global().INLINE_CODE_BG);
-                        quad.corner_radii = px(3.).into();
-                        window.paint_quad(quad);
-                    }
-                },
-            )
-            .absolute()
-            .size_full(),
-        )
-        .child(child)
-        .into_any_element()
+pub(super) fn paint(
+    layout: &TextLayout,
+    ranges: &[Range<usize>],
+    window: &mut Window,
+    mut painted: impl FnMut(Bounds<Pixels>),
+) {
+    backgrounds(layout, ranges, window.text_style().text_align, |bounds| {
+        let mut quad = gpui::fill(bounds, Theme::global().INLINE_CODE_BG);
+        quad.corner_radii = px(3.).into();
+        window.paint_quad(quad);
+        painted(bounds);
+    });
 }
 
 // Work from shaped wrap boundaries, not character widths: this keeps Unicode,
@@ -45,12 +30,12 @@ fn backgrounds(
     layout: &TextLayout,
     ranges: &[Range<usize>],
     align: TextAlign,
-) -> Vec<Bounds<Pixels>> {
+    mut emit: impl FnMut(Bounds<Pixels>),
+) {
     let bounds = layout.bounds();
     let height = layout.line_height();
     let mut origin = bounds.origin;
     let mut offset = 0;
-    let mut result = Vec::new();
     for line in layout.line_layouts() {
         let unwrapped = &line.unwrapped_layout;
         let ends = line
@@ -76,7 +61,7 @@ fn backgrounds(
                 let left = unwrapped.x_for_index(lo - offset) - start_x;
                 let right = unwrapped.x_for_index(hi - offset) - start_x;
                 if right > left {
-                    result.push(Bounds::new(
+                    emit(Bounds::new(
                         point(
                             origin.x + alignment + left - px(HORIZONTAL_PADDING),
                             origin.y,
@@ -90,16 +75,17 @@ fn backgrounds(
         }
         offset += line.len() + 1;
     }
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Render, StyledText};
+    use crate::text_selection::{self, TextSelection};
+    use gpui::{Render, StyledText, div, prelude::*};
     use std::{cell::RefCell, rc::Rc};
 
     struct Fixture {
+        selection: gpui::Entity<TextSelection>,
         layout: TextLayout,
         output: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     }
@@ -107,9 +93,10 @@ mod tests {
         fn render(
             &mut self,
             _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            let text = StyledText::new("prefix diff_tool_result diff_model café🙂 tail");
+            let source = "prefix diff_tool_result diff_model café🙂 tail";
+            let text = StyledText::new(source);
             self.layout = text.layout().clone();
             let layout = self.layout.clone();
             let output = self.output.clone();
@@ -119,27 +106,28 @@ mod tests {
                 .font_family("monospace")
                 .text_size(px(14.))
                 .line_height(px(22.))
-                .child(wrap(
-                    text.into_any_element(),
-                    layout.clone(),
-                    ranges.clone(),
+                .child(text_selection::selectable_with_underlay(
+                    self.selection.clone(),
+                    "code",
+                    source,
+                    layout,
+                    text,
+                    0,
+                    Some(move |layout: &TextLayout, window: &mut Window| {
+                        let mut output = output.borrow_mut();
+                        output.clear();
+                        paint(layout, &ranges, window, |bounds| output.push(bounds));
+                    }),
+                    cx,
                 ))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, _, _| {
-                            *output.borrow_mut() = backgrounds(&layout, &ranges, TextAlign::Left);
-                        },
-                    )
-                    .absolute(),
-                )
         }
     }
 
     #[gpui::test]
     fn rounded_code_backgrounds_follow_wrapping_and_unicode(cx: &mut gpui::TestAppContext) {
         let output = Rc::new(RefCell::new(Vec::new()));
-        let (view, vcx) = cx.add_window_view(|_, _| Fixture {
+        let (view, vcx) = cx.add_window_view(|_, cx| Fixture {
+            selection: cx.new(TextSelection::new),
             layout: TextLayout::default(),
             output: output.clone(),
         });
@@ -160,7 +148,10 @@ mod tests {
             }
             // Verify the fill leaves exactly three pixels on either side of
             // the shaped glyphs, while keeping the existing vertical geometry.
-            let padded = backgrounds(&view.layout, &[0..6], TextAlign::Left);
+            let mut padded = Vec::new();
+            backgrounds(&view.layout, &[0..6], TextAlign::Left, |rect| {
+                padded.push(rect)
+            });
             assert_eq!(padded.len(), 1);
             let lines = view.layout.line_layouts();
             let line = &lines[0].unwrapped_layout;
@@ -170,8 +161,12 @@ mod tests {
                 text.left() + line.x_for_index(6) + px(3.)
             );
             assert_eq!(padded[0].top(), text.top());
-            assert!(backgrounds(&view.layout, &[], TextAlign::Left).is_empty());
-            assert!(backgrounds(&view.layout, &[7..7], TextAlign::Left).is_empty());
+            backgrounds(&view.layout, &[], TextAlign::Left, |_| {
+                panic!("unexpected fill")
+            });
+            backgrounds(&view.layout, &[7..7], TextAlign::Left, |_| {
+                panic!("unexpected fill")
+            });
         });
     }
 }

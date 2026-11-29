@@ -596,6 +596,29 @@ pub fn selectable_with_prefix(
     prefix_len: usize,
     cx: &App,
 ) -> gpui::AnyElement {
+    selectable_with_underlay(
+        model,
+        key,
+        text,
+        layout,
+        child,
+        prefix_len,
+        None::<fn(&TextLayout, &mut Window)>,
+        cx,
+    )
+}
+
+/// Paint a decor behind selection and text, using the same shaped leaf layout.
+pub fn selectable_with_underlay(
+    model: Entity<TextSelection>,
+    key: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    layout: TextLayout,
+    child: impl IntoElement,
+    prefix_len: usize,
+    underlay: Option<impl FnOnce(&TextLayout, &mut Window) + 'static>,
+    cx: &App,
+) -> gpui::AnyElement {
     let key = key.into();
     let text = text.into();
     let focus_handle = model.read(cx).focus_handle();
@@ -613,6 +636,7 @@ pub fn selectable_with_prefix(
 
     div()
         .relative()
+        .when(underlay.is_some(), |leaf| leaf.min_w_0())
         .id(element_id.clone())
         .debug_selector(move || element_id.to_string())
         .cursor(CursorStyle::IBeam)
@@ -656,6 +680,9 @@ pub fn selectable_with_prefix(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
+                    if let Some(paint) = underlay {
+                        paint(&layout, window);
+                    }
                     if let Some(range) = model.read(cx).range_for(&key, text.len())
                         && !range.is_empty()
                     {
