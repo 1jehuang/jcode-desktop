@@ -163,6 +163,9 @@ mod rename;
 #[path = "workspace_pin.rs"]
 mod pin;
 
+#[path = "workspace_archive.rs"]
+mod archive;
+
 #[path = "workspace_default_directory.rs"]
 mod default_directory;
 #[cfg(test)]
@@ -753,6 +756,11 @@ pub struct Workspace {
     side_panel_snapshots: HashMap<String, side_panel::SidePanelRoutingState>,
     /// Latest applet toast and when it arrived.
     applet_toast: Option<(String, Instant)>,
+    /// Session just archived from the sidebar, offered for Undo.
+    archive_notice: Option<(String, Instant)>,
+    /// Archived sessions section in the sidebar: expanded, and its rows.
+    archived_open: bool,
+    archived_sessions: Vec<jcode_sdk::SessionInfo>,
     /// Applet ids whose consent prompt the user dismissed for this run.
     applet_consent_dismissed: HashSet<String>,
     /// Text selection scope for sidebar and overlay applet cards.
@@ -1108,6 +1116,9 @@ impl Workspace {
             preview_task: None,
             side_panel_snapshots: HashMap::new(),
             applet_toast: None,
+            archive_notice: None,
+            archived_open: false,
+            archived_sessions: Vec::new(),
             applet_consent_dismissed: HashSet::new(),
             applet_text_selection: None,
             sidebar_applets: None,
@@ -1500,6 +1511,9 @@ impl Workspace {
             preview_task: None,
             side_panel_snapshots: HashMap::new(),
             applet_toast: None,
+            archive_notice: None,
+            archived_open: false,
+            archived_sessions: Vec::new(),
             applet_consent_dismissed: HashSet::new(),
             applet_text_selection: None,
             sidebar_applets: None,
@@ -2440,6 +2454,7 @@ impl Workspace {
                 }
             }
             Update::MessageSubmitted { .. } => {}
+            Update::SessionArchived { .. } => self.reload_archived_sessions(),
             Update::SessionSaved {
                 session_id,
                 saved,
@@ -6470,6 +6485,7 @@ impl Workspace {
             ));
             list = list.children(dock);
         }
+        list = list.child(self.render_archived_section(cx));
 
         if self.sidebar_session_layout.is_empty() {
             list = list.child(
@@ -9051,6 +9067,7 @@ impl Render for Workspace {
             .children(self.render_applet_overlays(window, cx))
             .children(self.render_applet_consent(cx))
             .children(self.render_applet_toast(cx))
+            .children(self.render_archive_notice(cx))
             .when(self.sidebar_resizing, |root| {
                 root.child(self.render_sidebar_resize_overlay(cx))
             });
