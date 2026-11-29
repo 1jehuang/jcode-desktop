@@ -50,3 +50,16 @@ A separate engine candidate (`eac4f8a`) cached glyph raster bounds per window wi
 A fixture-only allocator trial also illustrated why the gate has two tail checks: one 30-second run had zero estimated missed slots but a worst-window p95 of 12.47 ms, above the 10 ms limit. Its other two runs missed 76 and 57 slots. No production allocator change was made.
 
 An isolated list-layout candidate retained the measurement tree when row dimensions did not change. All 32 focused GPUI list tests passed, including translation and sparse height changes. Candidate and control ran three fresh 30-second sessions each, interleaved in candidate/control, control/candidate, candidate/control order. Both recorded zero estimated missed slots in every run. Candidate worst-window p95 was 11.94 / 11.32 / 12.15 ms versus 11.08 / 12.19 / 11.46 ms for the control. Neither met the 10 ms threshold. The candidate did not show a repeatable advantage and was not shipped.
+
+### Did the compositor actually show those frames?
+
+We ran three fresh 30-second captures of six populated panels on the same private 120 Hz Wayland output, then three with only the transcripts removed. The diagnostic build requested `wp_presentation` feedback on the actual surface commits. These numbers count compositor-reported presentations during animation, not calls to the renderer. Each column lists the repeats in order.
+
+| Fixture | Shown FPS | Overall p95 (ms) | Worst shown interval (ms) | Active frames with terminal feedback |
+| --- | --- | --- | --- | --- |
+| 6 × 10,000 messages | 122.55 / 122.36 / 122.40 | 8.27 / 8.30 / 8.29 | 14.31 / 11.62 / 10.55 | 98.5% / 98.8% / 99.3% |
+| 6 empty panels | 122.49 / 122.61 / 122.50 | 8.30 / 8.29 / 8.30 | 11.43 / 10.54 / 10.35 | 96.1% / 96.4% / 96.4% |
+
+Of 8,809 directly paired loaded intervals, 93 exceeded 10 ms **only on the app clock**, five **only on the compositor clock**, and none on both. On the slowest shown interval (14.31 ms) the app spent 1.93 ms drawing and finished its present call 8.89 ms after the previous one. This does not locate the cause of that pause, but these traces do not support attributing it to a 14 ms transcript draw. Removing the transcript also did not eliminate the occasional interval over 10 ms.
+
+The hardware renderer drove a **virtual** output. It supplied no refresh sequence, refresh interval or hardware-clock flags, so these timestamps cannot prove zero missed refreshes on a physical monitor. Missing evidence at the end of a capture is neither a presentation nor a discard. **Sustained throughput exceeded 120; the seamlessness target is not verified.** The ordinary acceptance gate is unchanged. For a dedicated physical-display test, the same protocol can distinguish supported hardware-timed feedback from app-side estimates. [Reproduce the compositor diagnostic](../scripts/perf-probes/wayland/README.md).

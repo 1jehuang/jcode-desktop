@@ -1,0 +1,232 @@
+--- a/crates/gpui_linux/src/fast/mod.rs
++++ b/crates/gpui_linux/src/fast/mod.rs
+@@ -12,3 +12,6 @@
+ pub(crate) mod wayland_scroll;
+ #[cfg(feature = "wayland")]
+ pub(crate) mod early_wayland;
++
++#[cfg(feature = "wayland")]
++pub(crate) mod presentation_trace;
+--- /dev/null
++++ b/crates/gpui_linux/src/fast/presentation_trace.rs
+@@ -0,0 +1,184 @@
++//! Optional wire-level presentation feedback. Never wait for a compositor event.
++use crate::linux::wayland::WaylandClientStatePtr as Client;
++use std::{
++    fmt,
++    fs::{File, OpenOptions},
++    io::{BufWriter, Write},
++    os::unix::fs::OpenOptionsExt,
++    path::PathBuf,
++    sync::{
++        Arc, Mutex, Weak,
++        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
++    },
++};
++use wayland_client::{
++    Connection, Dispatch, Proxy, QueueHandle, globals::GlobalList, protocol::wl_surface::WlSurface,
++};
++use wayland_protocols::wp::presentation_time::client::{
++    wp_presentation as wp, wp_presentation_feedback as fb,
++};
++
++fn now() -> i128 {
++    let mut ts = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    // SAFETY: ts is a writable timespec.
++    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
++        return -1;
++    }
++    i128::from(ts.tv_sec) * 1_000_000_000 + i128::from(ts.tv_nsec)
++}
++struct Sink {
++    writer: Mutex<Option<BufWriter<File>>>,
++    next: AtomicU64,
++    pending: AtomicUsize,
++}
++impl Sink {
++    fn line(&self, args: fmt::Arguments<'_>) {
++        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(writer) = w.as_mut()
++            && let Err(e) = writeln!(writer, "{args}")
++        {
++            log::warn!("presentation trace write failed: {e}");
++            *w = None;
++        }
++    }
++}
++#[derive(Clone)]
++pub(crate) struct Probe {
++    sink: Arc<Sink>,
++    protocol: wp::WpPresentation,
++}
++impl Probe {
++    pub(crate) fn bind(globals: &GlobalList, q: &QueueHandle<Client>) -> Option<Self> {
++        let dir = PathBuf::from(std::env::var_os("GPUI_NAV_PRESENTATION_TRACE_DIR")?);
++        let open = || -> std::io::Result<File> {
++            std::fs::create_dir_all(&dir)?;
++            for i in 0..1024 {
++                let name = format!("presentation-{}-{i}.tsv", std::process::id());
++                match OpenOptions::new()
++                    .write(true)
++                    .create_new(true)
++                    .mode(0o600)
++                    .open(dir.join(name))
++                {
++                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
++                    result => return result,
++                }
++            }
++            Err(std::io::ErrorKind::AlreadyExists.into())
++        };
++        let file = open()
++            .inspect_err(|e| log::warn!("presentation trace open failed: {e}"))
++            .ok()?;
++        let sink = Arc::new(Sink {
++            writer: Mutex::new(Some(BufWriter::with_capacity(32768, file))),
++            next: AtomicU64::new(1),
++            pending: AtomicUsize::new(0),
++        });
++        match globals.bind(q, 1..=1, Arc::downgrade(&sink)) {
++            Ok(protocol) => Some(Self { sink, protocol }),
++            Err(e) => {
++                sink.line(format_args!("unavailable"));
++                log::warn!("presentation feedback unavailable: {e}");
++                None
++            }
++        }
++    }
++    pub(crate) fn request(&self, surface: &WlSurface, q: &QueueHandle<Client>) -> Option<Request> {
++        let id = self.sink.next.fetch_add(1, Relaxed);
++        let sid = surface.id().protocol_id();
++        let t = now();
++        if self.sink.pending.load(Relaxed) >= 256 {
++            self.sink.line(format_args!("skipped\t{id}\t{sid}\t{t}"));
++            return None;
++        }
++        self.sink.pending.fetch_add(1, Relaxed);
++        let r = Request {
++            id,
++            sid,
++            sink: Arc::downgrade(&self.sink),
++        };
++        self.protocol.feedback(surface, q, r.clone());
++        self.sink.line(format_args!("request\t{id}\t{sid}\t{t}"));
++        Some(r)
++    }
++}
++#[derive(Clone)]
++pub(crate) struct Request {
++    id: u64,
++    sid: u32,
++    sink: Weak<Sink>,
++}
++impl Request {
++    pub(crate) fn finish(self, submitted: bool) {
++        if let Some(s) = self.sink.upgrade() {
++            s.line(format_args!(
++                "{}\t{}\t{}\t{}",
++                if submitted { "submitted" } else { "failed" },
++                self.id,
++                self.sid,
++                now()
++            ));
++        }
++    }
++}
++impl Dispatch<wp::WpPresentation, Weak<Sink>> for Client {
++    fn event(
++        _: &mut Self,
++        _: &wp::WpPresentation,
++        event: wp::Event,
++        data: &Weak<Sink>,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let wp::Event::ClockId { clk_id } = event
++            && let Some(s) = data.upgrade()
++        {
++            s.line(format_args!("clock\t{clk_id}\t{}", now()));
++        }
++    }
++}
++impl Dispatch<fb::WpPresentationFeedback, Request> for Client {
++    fn event(
++        _: &mut Self,
++        _: &fb::WpPresentationFeedback,
++        event: fb::Event,
++        r: &Request,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let t = now();
++        let Some(s) = r.sink.upgrade() else { return };
++        let (id, sid) = (r.id, r.sid);
++        match event {
++            fb::Event::SyncOutput { output } => s.line(format_args!(
++                "output\t{id}\t{sid}\t{t}\t{}",
++                output.id().protocol_id()
++            )),
++            fb::Event::Presented {
++                tv_sec_hi,
++                tv_sec_lo,
++                tv_nsec,
++                refresh,
++                seq_hi,
++                seq_lo,
++                flags,
++            } => {
++                let sec = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
++                let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
++                let flags: u32 = flags.into();
++                s.line(format_args!(
++                    "presented\t{id}\t{sid}\t{t}\t{sec}\t{tv_nsec}\t{seq}\t{refresh}\t{flags}"
++                ));
++                s.pending.fetch_sub(1, Relaxed);
++            }
++            fb::Event::Discarded => {
++                s.line(format_args!("discarded\t{id}\t{sid}\t{t}"));
++                s.pending.fetch_sub(1, Relaxed);
++            }
++            _ => {}
++        }
++    }
++}
+--- a/crates/gpui_linux/src/fast/wayland_client.rs
++++ b/crates/gpui_linux/src/fast/wayland_client.rs
+@@ -207,6 +207,7 @@
+
+ #[derive(Clone)]
+ pub struct Globals {
++    pub(crate) presentation_trace: Option<crate::fast::presentation_trace::Probe>,
+     pub qh: QueueHandle<WaylandClientStatePtr>,
+     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
+     pub compositor: wl_compositor::WlCompositor,
+@@ -241,6 +242,7 @@
+     ) -> Self {
+         let dialog_v = XdgWmDialogV1::interface().version;
+         Globals {
++            presentation_trace: crate::fast::presentation_trace::Probe::bind(&globals, &qh),
+             activation: globals.bind(&qh, 1..=1, ()).ok(),
+             compositor: globals
+                 .bind(
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -1965,7 +1965,14 @@
+             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
+             state.pending_frame_callback = Some(callback);
+         }
+-        if state.renderer.draw(scene) {
++        let request = state.globals.presentation_trace.as_ref().and_then(|probe| {
++            probe.request(&state.surface, &state.globals.qh)
++        });
++        let submitted = state.renderer.draw(scene);
++        if let Some(request) = request {
++            request.finish(submitted);
++        }
++        if submitted {
+             state.presentation = PresentationState::Presented;
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+         } else {
