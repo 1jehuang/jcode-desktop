@@ -18,4 +18,6 @@ Intel Arc B390, private Sway output at 2880×1800 / 120 Hz, scale 1.6, release b
 
 ¹ Median of the three run means. The last build averaged roughly a 120 Hz presentation cadence but **did not pass the seamlessness gate**. A diagnostic with six empty panels, not a substitute for loaded acceptance, measured 2.02 ms mean draw time and 0 / 1 / 1 estimated missed slots. That control shows some scheduling jitter exists even without transcript rendering.
 
+A longer 30-second run of the combined build delivered 147 shortcuts, focused all six panels and recorded 2,780 active presentation intervals. It averaged 120.5 FPS and 4.69 ms per draw, but had 91 estimated missed refresh slots and a worst interval of 21.64 ms. This is why a short-run mean near 120 is not a seamlessness claim.
+
 To investigate without conflating profiler overhead with frame times, run `python3 scripts/perf-suite.py target/perf/loaded-stacks --scenario horizontal --panels 6 --panel-width .5 --transcript long-history --display wayland --retention on --cpu-stacks --cpu-frequency 500 --seconds 10 --repeats 1`. In the optimized profile, the old full-transcript prompt lookup no longer dominated. Remaining work includes list layout, GPUI paint, and rendering the scene on the GPU.
