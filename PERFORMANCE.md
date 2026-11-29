@@ -21,8 +21,11 @@ Sidebar gesture handlers share one immutable session order rather than copying
 it for each visible row. Tab rings, sidebar metadata and the minimap share one
 todo-progress result per transcript revision, including the no-todo case.
 `navigation_todo_progress_profile` exercises the cached and uncached paths on a
-4,096-message history. Side-document reconciliation also reuses its existing
-page index and searches for an existing panel once rather than twice per page.
+4,096-message history. In a release build of the published sources with the
+CI-pinned SDK, 512 reads fell from 865 µs to 0.51 µs without a todo and from
+870 µs to 0.61 µs with an older todo. These are medians of 11 paired rounds.
+Side-document reconciliation also reuses its existing page index and searches
+for an existing panel once rather than twice per page.
 
 Native measurements used `scripts/perf-suite.py --scenario navigate --retention
 on --panels 6 --panel-width 0.5 --transcript all --display wayland --repeats 3
