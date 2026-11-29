@@ -1,0 +1,21 @@
+# Loaded horizontal navigation at 120 Hz
+
+Run `python3 scripts/perf-suite.py target/perf/loaded-120 --loaded-navigation-gate --seconds 10 --repeats 3` from the Desktop checkout with a current release binary. The destination must be new. This runs the real application, not a simulated render loop. Each repeat creates a fresh private Wayland compositor and an offline workspace. It verifies a hardware renderer, a 120 Hz output and six half-width panels in one strip, each containing 10,000 actual transcript items. It presses the native focus shortcuts five times right and five times left repeatedly, and checks focus and camera movement in both directions.
+
+## What the numbers mean
+
+`animation_fps` counts GPUI present-call intervals during active animation, excluding idle gaps. It is not physical scanout FPS; on a 120 Hz output it can exceed 120. `draw_mean_ms` measures drawing work, not the whole display interval. A 120 Hz refresh interval is 8.33 ms. The gate checks each repeat separately: at least 119 animation FPS to allow measurement jitter, no estimated missed refresh slots, worst interval no longer than 12.5 ms, worst sample-window p95 at most 10 ms, and sufficient input, motion and sampling coverage. The gate returns nonzero on a miss but writes individual results in `runs.json` first. Missed slots are estimated by rounding each histogram interval to the nearest number of 120 Hz refresh periods, not read from a physical display counter.
+
+## Measured November 28, 2026
+
+Intel Arc B390, private Sway output at 2880×1800 / 120 Hz, scale 1.6, release builds using the same pinned SDK. The comparisons used identical instrumentation and the same six-panel fixture. Each row shows three fresh ten-second runs. No CPU profiler was attached to the timings below.
+
+| Build | Active FPS, each run | Mean draw time¹ | Estimated missed slots, each run | Worst interval |
+| --- | --- | ---: | --- | ---: |
+| Before | 102.6 / 104.0 / 111.8 | 7.76 ms | 71 / 69 / 34 | 33.47 ms |
+| Indexed prompt ranks, no per-row visibility canvas | 119.4 / 122.1 / 120.4 | 4.86 ms | 42 / 14 / 29 | 20.32 ms |
+| Also paint inline code in the selection canvas | 122.0 / 121.9 / 123.6 | 4.72 ms | 11 / 11 / 6 | 16.92 ms |
+
+¹ Median of the three run means. The last build averaged roughly a 120 Hz presentation cadence but **did not pass the seamlessness gate**. A diagnostic with six empty panels, not a substitute for loaded acceptance, measured 2.02 ms mean draw time and 0 / 1 / 1 estimated missed slots. That control shows some scheduling jitter exists even without transcript rendering.
+
+To investigate without conflating profiler overhead with frame times, run `python3 scripts/perf-suite.py target/perf/loaded-stacks --scenario horizontal --panels 6 --panel-width .5 --transcript long-history --display wayland --retention on --cpu-stacks --cpu-frequency 500 --seconds 10 --repeats 1`. In the optimized profile, the old full-transcript prompt lookup no longer dominated. Remaining work includes list layout, GPUI paint, and rendering the scene on the GPU.
