@@ -199,32 +199,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_hover_sidebar_overlay(
-        &mut self,
-        fullscreen: bool,
-        progress: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let width = self.sidebar_custom_width;
-        let offset = -width * (1.0 - progress);
-        div()
-            .id("hover-sidebar-overlay")
-            .debug_selector(|| "hover-sidebar-overlay".into())
-            .opacity(progress)
-            .absolute()
-            .left(px(offset))
-            .top_0()
-            .bottom_0()
-            .w(px(width))
-            .bg(Theme::global().HEADER_BG)
-            .border_r_1()
-            .border_color(Theme::global().PANEL_BORDER)
-            .shadow_lg()
-            .occlude()
-            .child(self.render_sidebar(fullscreen, cx))
-            .into_any_element()
-    }
-
     pub(super) fn render_compact_sidebar_overlay(
         &mut self,
         fullscreen: bool,
@@ -701,7 +675,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hover_edge_reveals_and_hides_unpinned_sidebar_without_reflow(cx: &mut gpui::TestAppContext) {
+    fn hover_edge_reveals_and_hides_unpinned_sidebar_pushing_canvas(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut w = Workspace::for_test(learning::Coach::new(), cx);
             w.show_sidebar = false;
@@ -713,9 +687,9 @@ mod tests {
         vcx.simulate_window_resize(handle, gpui::size(px(1400.), px(800.)));
         vcx.run_until_parked();
         let canvas_before = vcx.debug_bounds("workspace-canvas").unwrap();
-        assert!(vcx.debug_bounds("hover-sidebar-overlay").is_none());
+        assert!(vcx.debug_bounds("hover-sidebar-column").is_none());
 
-        // Moving into the left hover trigger zone reveals the sidebar as an overlay.
+        // Moving into the left hover trigger zone reveals the sidebar column and pushes the canvas.
         vcx.simulate_mouse_move(
             gpui::point(px(6.0), px(300.0)),
             None,
@@ -726,11 +700,11 @@ mod tests {
             assert!(w.sidebar_hover_open);
             assert!(!w.show_sidebar);
         });
-        assert!(vcx.debug_bounds("hover-sidebar-overlay").is_some());
-        assert_eq!(
-            vcx.debug_bounds("workspace-canvas").unwrap(),
-            canvas_before
-        );
+        let sidebar_bounds = vcx.debug_bounds("hover-sidebar-column").unwrap();
+        let canvas_open = vcx.debug_bounds("workspace-canvas").unwrap();
+        assert_eq!(sidebar_bounds.size.width, px(SIDEBAR_WIDTH));
+        assert!(canvas_open.origin.x >= sidebar_bounds.right());
+        assert!(canvas_open.size.width < canvas_before.size.width);
 
         // Moving within the revealed sidebar keeps it open.
         vcx.simulate_mouse_move(
@@ -741,7 +715,7 @@ mod tests {
         vcx.run_until_parked();
         workspace.read_with(vcx, |w, _| assert!(w.sidebar_hover_open));
 
-        // Moving past the sidebar edge hides it again.
+        // Moving past the sidebar edge hides it again and restores full canvas width.
         vcx.simulate_mouse_move(
             gpui::point(px(SIDEBAR_WIDTH + 40.0), px(300.0)),
             None,
@@ -749,6 +723,7 @@ mod tests {
         );
         vcx.run_until_parked();
         workspace.read_with(vcx, |w, _| assert!(!w.sidebar_hover_open));
-        assert!(vcx.debug_bounds("hover-sidebar-overlay").is_none());
+        assert!(vcx.debug_bounds("hover-sidebar-column").is_none());
+        assert_eq!(vcx.debug_bounds("workspace-canvas").unwrap(), canvas_before);
     }
 }

@@ -8628,15 +8628,18 @@ impl Render for Workspace {
                 cx.new(|_| SidebarChrome { workspace })
             })
             .clone();
+        let sidebar_shown = (self.show_sidebar || self.sidebar_hover_open) && !compact;
         let sidebar_width = if self.show_sidebar && !compact {
             self.sidebar_custom_width
+        } else if self.sidebar_hover_open && !compact {
+            self.sidebar_custom_width * hover_sidebar_progress
         } else {
             0.0
         };
         let folders = self.layout_mode == crate::config::LayoutMode::FolderTabs;
         // Compact windows spend every pixel on the session: no sidebar column,
         // no connector gutter, and no decorative right margin.
-        let connector_width = if self.show_sidebar && folders && !compact {
+        let connector_width = if sidebar_shown && folders {
             FOLDER_CONNECTOR_WIDTH
         } else {
             0.0
@@ -8660,7 +8663,7 @@ impl Render for Workspace {
         // In native macOS fullscreen the titlebar and traffic lights are hidden,
         // so no chrome should reserve space for them.
         let fullscreen = window.is_fullscreen();
-        let content_top_inset = content_top_inset(self.show_sidebar && !compact, fullscreen);
+        let content_top_inset = content_top_inset(sidebar_shown, fullscreen);
         // Reserve the shared version footer outside the session canvas.
         let viewport_h =
             (f32::from(viewport.height) - content_top_inset).max(0.0);
@@ -8940,8 +8943,32 @@ impl Render for Workspace {
                     .flex_row()
                     .on_mouse_move(cx.listener(Self::handle_sidebar_hover_mouse_move))
                     .when(self.show_sidebar && !compact, |root| {
-                        root.child(sidebar_chrome)
+                        root.child(sidebar_chrome.clone())
                             .child(self.render_sidebar_resize_handle(cx))
+                    })
+                    .when(!self.show_sidebar && !compact && self.sidebar_hover_open, |root| {
+                        let full_w = self.sidebar_custom_width;
+                        let visible_w = sidebar_width;
+                        root.child(
+                            div()
+                                .id("hover-sidebar-column")
+                                .debug_selector(|| "hover-sidebar-column".into())
+                                .relative()
+                                .flex_shrink_0()
+                                .w(px(visible_w))
+                                .h_full()
+                                .overflow_hidden()
+                                .opacity(hover_sidebar_progress)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(visible_w - full_w))
+                                        .w(px(full_w))
+                                        .child(sidebar_chrome.clone()),
+                                ),
+                        )
                     })
                     .child(
                         div()
@@ -8973,7 +9000,7 @@ impl Render for Workspace {
                                     .child(content)
                                     .child(self.render_workspace_bar(
                                         canvas_w,
-                                        compact || !self.show_sidebar,
+                                        compact || !sidebar_shown,
                                         coach_progress,
                                         window,
                                         cx,
@@ -8996,16 +9023,6 @@ impl Render for Workspace {
                                     }),
                             ),
                     ),
-            )
-            .when(
-                !compact && !self.show_sidebar && self.sidebar_hover_open,
-                |root| {
-                    root.child(self.render_hover_sidebar_overlay(
-                        fullscreen,
-                        hover_sidebar_progress,
-                        cx,
-                    ))
-                },
             )
             .when(
                 compact && self.show_sidebar && self.compact_sidebar_open,
