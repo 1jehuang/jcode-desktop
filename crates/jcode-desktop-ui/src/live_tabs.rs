@@ -2559,4 +2559,50 @@ mod tests {
         assert!(focused.size.height > on_screen.size.height);
         assert!(on_screen.size.height > off_screen.size.height);
     }
+
+    #[gpui::test]
+    fn tab_close_button_stays_attached_when_tab_pops_out(cx: &mut gpui::TestAppContext) {
+        let (workspace, vcx) = cx.add_window_view(|_, cx| {
+            let mut w = Workspace::for_test(learning::Coach::new(), cx);
+            w.show_sidebar = false;
+            for i in 0..6 {
+                w.push_test_panel(&format!("Session {i}"), cx);
+            }
+            w.active = 0;
+            w
+        });
+        let handle = vcx.update(|window, _| window.window_handle());
+        vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
+        vcx.run_until_parked();
+
+        // Unfocused shorter tab: close button stays inside its vertical bounds.
+        let tab = vcx.debug_bounds("live-session-tab-2").unwrap();
+        let close = vcx.debug_bounds("close-session-button-2").unwrap();
+        assert!(close.top() >= tab.top());
+        assert!(close.bottom() <= tab.bottom());
+        assert!((tab.right() - close.right()).abs() <= px(10.0));
+
+        // Hovering pops the tab out wider than its resting slot; the close button
+        // must move with the popped tab's right edge rather than staying on the slot.
+        let key = workspace.read_with(vcx, |w, _| w.slots[2].panel.entity_id().as_u64());
+        workspace.update(vcx, |w, cx| {
+            w.live_tabs.hovered = Some(key);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        // Snap the live_tabs tween to its target by re-rendering after settling.
+        workspace.update(vcx, |w, cx| {
+            w.live_tabs.tabs.clear();
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let popped_tab = vcx.debug_bounds("live-session-tab-2").unwrap();
+        let slot = vcx.debug_bounds("live-session-tab-2-slot").unwrap();
+        let popped_close = vcx.debug_bounds("close-session-button-2").unwrap();
+        assert!(popped_tab.right() > slot.right());
+        assert!((popped_tab.right() - popped_close.right()).abs() <= px(10.0));
+        assert!(popped_close.top() >= popped_tab.top());
+        assert!(popped_close.bottom() <= popped_tab.bottom());
+    }
 }
