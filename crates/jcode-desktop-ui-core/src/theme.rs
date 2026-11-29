@@ -108,14 +108,14 @@ impl Theme {
         self.TEXT_DIM
     }
 
-    /// Raised paper for the active pane, recessed backing for its neighbors.
+    /// Recessed backing for the active pane, raised paper for its neighbors.
     /// Use palette roles rather than dimming the entire pane so transcript text,
     /// code, images, and controls retain their original contrast and opacity.
     pub fn panel_background(&self, focused: bool) -> Rgba {
         if focused {
-            self.PANEL_BG
-        } else {
             self.HEADER_BG
+        } else {
+            self.PANEL_BG
         }
     }
 
@@ -1411,9 +1411,10 @@ mod tests {
     #[test]
     fn every_preset_distinguishes_pane_focus_without_dimming_text() {
         for (preset, theme) in ThemePreset::ALL.into_iter().zip(themes()) {
-            assert_eq!(theme.panel_background(true), theme.PANEL_BG);
+            assert_eq!(theme.panel_background(true), theme.HEADER_BG);
+            assert_eq!(theme.panel_background(false), theme.PANEL_BG);
             assert_eq!(
-                theme.panel_background(false).a == 1.0,
+                theme.panel_background(true).a == 1.0,
                 !theme.is_translucent()
             );
             let active = painted(theme, theme.panel_background(true));
@@ -1429,10 +1430,10 @@ mod tests {
             );
             for foreground in [theme.TEXT, theme.TEXT_DIM, theme.REASONING] {
                 assert!(
-                    contrast(foreground, inactive) >= 4.5,
-                    "{} inactive text contrast was {}",
+                    contrast(foreground, active) >= 4.5,
+                    "{} active text contrast was {}",
                     preset.id(),
-                    contrast(foreground, inactive)
+                    contrast(foreground, active)
                 );
             }
         }
