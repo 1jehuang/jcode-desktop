@@ -52,7 +52,7 @@ impl Motion {
 
 pub(super) struct Pending {
     session: jcode_sdk::SessionInfo,
-    order: Vec<String>,
+    order: std::rc::Rc<Vec<String>>,
     is_open: bool,
     modifiers: gpui::Modifiers,
     motion: Motion,
@@ -62,7 +62,7 @@ impl Workspace {
     pub(super) fn begin_sidebar_gesture(
         &mut self,
         session: jcode_sdk::SessionInfo,
-        order: Vec<String>,
+        order: std::rc::Rc<Vec<String>>,
         is_open: bool,
         event: &gpui::MouseDownEvent,
     ) {

@@ -242,23 +242,57 @@ impl TabLayout {
         }
     }
 
-    /// Keep labels, status dots, and click targets out of the overlapping lip.
+    #[cfg(test)]
     fn exposed(tabs: &[TabGeometry], position: usize, selected: usize) -> (f32, f32) {
         let order: Vec<_> = Self::paint_order(tabs.len(), selected).collect();
-        Self::exposed_in(tabs, position, &order)
+        let rank = order.iter().position(|&i| i == position).unwrap();
+        Self::exposed_under(tabs, position, &order[rank + 1..])
     }
 
-    fn exposed_in(tabs: &[TabGeometry], position: usize, order: &[usize]) -> (f32, f32) {
+    /// For a normal stack, every tab above one left of selection lies to its
+    /// right, and vice versa. When both edges are ordered, only the nearest
+    /// neighbour can set the visible lip. This also holds mid-animation as
+    /// long as the sampled edges are still ordered. A popped or crossing tab
+    /// instead uses the actual higher paint layers, as before.
+    fn exposed_slots(
+        tabs: &[TabGeometry],
+        selected: usize,
+        hovered: Option<usize>,
+    ) -> Vec<(f32, f32)> {
+        if hovered.is_none()
+            && tabs.iter().all(|tab| tab.width > 0.)
+            && tabs
+                .windows(2)
+                .all(|w| w[0].left < w[1].left && w[0].left + w[0].width <= w[1].left + w[1].width)
+        {
+            return tabs
+                .iter()
+                .enumerate()
+                .map(|(i, tab)| {
+                    let mut left = tab.left;
+                    let mut right = left + tab.width;
+                    if i < selected {
+                        right = right.min(tabs[i + 1].left);
+                    } else if i > selected {
+                        left = left.max(tabs[i - 1].left + tabs[i - 1].width);
+                    }
+                    (left, (right - left).max(0.))
+                })
+                .collect();
+        }
+        let order = Self::hover_paint_order(tabs.len(), selected, hovered);
+        let mut slots = vec![(0., 0.); tabs.len()];
+        for (rank, &i) in order.iter().enumerate() {
+            slots[i] = Self::exposed_under(tabs, i, &order[rank + 1..]);
+        }
+        slots
+    }
+
+    fn exposed_under(tabs: &[TabGeometry], position: usize, above: &[usize]) -> (f32, f32) {
         let tab = tabs[position];
         let mut left = tab.left;
         let mut right = tab.left + tab.width;
-        for other in order
-            .iter()
-            .copied()
-            .skip_while(|&i| i != position)
-            .skip(1)
-            .map(|i| tabs[i])
-        {
+        for other in above.iter().map(|&i| tabs[i]) {
             if other.left >= right || other.left + other.width <= left {
                 continue;
             }
@@ -658,6 +692,10 @@ impl Workspace {
         self.live_tabs.version_width = version_width;
         self.live_tabs.hit_targets.clear();
         let paint_order = TabLayout::hover_paint_order(entries.len(), selected, hovered);
+        let resting_slots = TabLayout::exposed_slots(&layout, selected, None);
+        let moving_slots = (hovered.is_some() || geometry != layout)
+            .then(|| TabLayout::exposed_slots(&geometry, selected, hovered));
+        let visible_slots = moving_slots.as_ref().unwrap_or(&resting_slots);
         let mut tab_bodies = Vec::with_capacity(entries.len());
         let mut slots = Vec::with_capacity(entries.len());
         for &position in &paint_order {
@@ -672,12 +710,12 @@ impl Workspace {
                 .panel_background(focused)
                 .blend(accent.opacity(if focused { 0.16 } else { 0.05 }));
             let current = geometry[position];
-            let (exposed_left, visible) = TabLayout::exposed_in(&geometry, position, &paint_order);
+            let (exposed_left, visible) = visible_slots[position];
             // The pointer target is the tab's resting slot, never its popped
             // or animating body. A popped tab is a preview only: it must not
             // swallow the hover and clicks meant for the neighbours it covers,
             // and a slot that never moves under the pointer cannot flicker.
-            let (slot_left, slot_width) = TabLayout::exposed(&layout, position, selected);
+            let (slot_left, slot_width) = resting_slots[position];
             let slot_padding = (slot_width / 12.0).min(6.0);
             if let Some(index) = index {
                 let x = slot_left + slot_width / 2.0;
@@ -1237,6 +1275,63 @@ mod tests {
                     })
                     .collect::<Vec<_>>()
             );
+        }
+    }
+
+    #[test]
+    fn tab_exposure_matches_paint_order_for_resting_and_moving_stacks() {
+        let rows = [0, 0, 0, 0, 1, 1, 2, 2, 2];
+        for available in [0., 4., 96., 521., 1800.] {
+            for selected in 0..rows.len() {
+                let resting = TabLayout::grouped(available, &rows, selected);
+                for hovered in [None, Some(0), Some(rows.len() - 1)] {
+                    let mut tabs = resting.clone();
+                    if let Some(i) = hovered {
+                        tabs[i] = TabLayout::pop_out(tabs[i], tabs[selected].width, available);
+                    }
+                    for crossing in [false, true] {
+                        if crossing {
+                            tabs.swap(1, 3);
+                        }
+                        let order = TabLayout::hover_paint_order(tabs.len(), selected, hovered);
+                        let lips = TabLayout::exposed_slots(&tabs, selected, hovered);
+                        for (rank, &i) in order.iter().enumerate() {
+                            assert_eq!(
+                                lips[i],
+                                TabLayout::exposed_under(&tabs, i, &order[rank + 1..])
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release microbenchmark for keyboard navigation hit slots"]
+    fn tab_exposure_profile() {
+        use std::hint::black_box;
+        for count in [6, 64, 256] {
+            let selected = count / 2;
+            let tabs = TabLayout::grouped(1184., &vec![0; count], selected);
+            let iterations = 200_000 / count;
+            for baseline in [true, false] {
+                let start = Instant::now();
+                for _ in 0..iterations {
+                    let tabs = black_box(tabs.as_slice());
+                    if baseline {
+                        for i in 0..count {
+                            black_box(TabLayout::exposed(tabs, i, selected));
+                        }
+                    } else {
+                        black_box(TabLayout::exposed_slots(tabs, selected, None));
+                    }
+                }
+                println!(
+                    "{count} tabs, baseline={baseline}: {} ns/layout",
+                    start.elapsed().as_nanos() / iterations as u128
+                );
+            }
         }
     }
 

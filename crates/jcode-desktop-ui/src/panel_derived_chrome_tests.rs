@@ -1,5 +1,86 @@
 use super::*;
 
+#[gpui::test]
+fn navigation_todo_progress_invalidates_on_edits_and_replacement(cx: &mut gpui::TestAppContext) {
+    let panel = cx.update(|cx| {
+        cx.new(|cx| {
+            Panel::new(
+                "progress".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            )
+        })
+    });
+    panel.update(cx, |panel, _| {
+        panel.items.clear();
+        assert_eq!(panel.latest_todo_progress(), None);
+        panel.items.push(Item::Todos(payload()));
+        assert_eq!(panel.latest_todo_progress(), Some((0, 1)));
+        let Item::Todos(todo) = &mut panel.items[0] else {
+            unreachable!()
+        };
+        todo.todos[0].status = "completed".into();
+        assert_eq!(panel.latest_todo_progress(), Some((1, 1)));
+        panel.items = vec![Item::Assistant("replacement".into())].into();
+        assert_eq!(panel.latest_todo_progress(), None);
+        assert_eq!(panel.todo_progress.get(), (panel.items.revision(), None));
+    });
+}
+
+#[gpui::test]
+#[ignore = "paired navigation metadata microbenchmark"]
+fn navigation_todo_progress_profile(cx: &mut gpui::TestAppContext) {
+    use std::hint::black_box;
+    let panel = cx.update(|cx| {
+        cx.new(|cx| {
+            Panel::new(
+                "profile".into(),
+                None,
+                None,
+                crate::harness::spawn_inert(),
+                cx,
+            )
+        })
+    });
+    panel.update(cx, |panel, _| {
+        for has_todos in [false, true] {
+            panel.items.clear();
+            if has_todos {
+                panel.items.push(Item::Todos(payload()));
+            }
+            panel
+                .items
+                .extend((0..4096).map(|_| Item::Assistant("message".into())));
+            let mut samples = [Vec::new(), Vec::new()];
+            for round in 0..11 {
+                for k in 0..2 {
+                    let implementation = (round + k) % 2;
+                    let start = Instant::now();
+                    for _ in 0..512 {
+                        let panel = black_box(&*panel);
+                        let progress = if implementation == 0 {
+                            panel.compute_todo_progress()
+                        } else {
+                            panel.latest_todo_progress()
+                        };
+                        assert_eq!(black_box(progress), has_todos.then_some((0, 1)));
+                    }
+                    samples[implementation].push(start.elapsed());
+                }
+            }
+            for sample in &mut samples {
+                sample.sort_unstable();
+            }
+            eprintln!(
+                "4096 messages, 512 reads, todo={has_todos}: median old {:?}, cached {:?}",
+                samples[0][5], samples[1][5]
+            );
+        }
+    });
+}
+
 fn payload() -> TodoCardPayload {
     TodoCardPayload {
         todos: vec![TodoCardItem {

@@ -12,6 +12,16 @@ impl Selection {
     }
 
     pub fn retain(&mut self, order: &[String]) {
+        // Single selections are common and need no index. Large shift ranges
+        // otherwise rescan the entire order once per selected session.
+        if self.ids.len() > 8 && order.len() > 8 {
+            let visible: HashSet<&str> = order.iter().map(String::as_str).collect();
+            self.ids.retain(|id| visible.contains(id.as_str()));
+            if self.anchor.as_deref().is_some_and(|id| !visible.contains(id)) {
+                self.anchor = None;
+            }
+            return;
+        }
         self.ids.retain(|id| order.contains(id));
         if self.anchor.as_ref().is_some_and(|id| !order.contains(id)) {
             self.anchor = None;
@@ -119,6 +129,22 @@ mod tests {
             assert_eq!(w.sessions.len(), 4, "durable history must stay available");
         });
         assert!(vcx.debug_bounds("sidebar-history-toggle").is_none());
+    }
+
+    #[test]
+    fn large_range_prunes_hidden_rows_and_preserves_unselected_anchor() {
+        let order: Vec<_> = (0..64).map(|i| format!("session-{i}")).collect();
+        let mut selection = Selection::default();
+        selection.click(&order[0], &order, false, false);
+        selection.click(&order[63], &order, true, false);
+        selection.click(&order[20], &order, false, true);
+        selection.retain(&order[16..48]);
+        assert_eq!(selection.ids.len(), 31);
+        assert!(!selection.contains(&order[20]));
+        assert_eq!(selection.anchor.as_ref(), Some(&order[20]));
+        selection.retain(&order[32..]);
+        assert_eq!(selection.ids.len(), 16);
+        assert!(selection.anchor.is_none());
     }
 
     #[test]

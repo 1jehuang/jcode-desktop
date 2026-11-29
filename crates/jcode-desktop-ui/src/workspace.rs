@@ -2975,12 +2975,13 @@ impl Workspace {
     fn focus_left(&mut self, _: &FocusLeft, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         self.showcase_motion("H", false, "Focus left", cx);
-        let indices: Vec<_> = self.row_indices(self.active_row).collect();
-        if let Some(position) = indices.iter().position(|&index| index == self.active)
-            && let Some(&target) = indices[..position]
+        if self
+            .slots
+            .get(self.active)
+            .is_some_and(|slot| slot.row == self.active_row)
+            && let Some(target) = self.slots[..self.active]
                 .iter()
-                .rev()
-                .find(|&&index| !self.slots[index].closing)
+                .rposition(|slot| slot.row == self.active_row && !slot.closing)
         {
             self.set_active(target, cx);
             self.begin_action_capture("focus_left", window);
@@ -2995,12 +2996,15 @@ impl Workspace {
     fn focus_right(&mut self, _: &FocusRight, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         self.showcase_motion("L", false, "Focus right", cx);
-        let indices: Vec<_> = self.row_indices(self.active_row).collect();
-        if let Some(position) = indices.iter().position(|&index| index == self.active)
-            && let Some(&target) = indices[position + 1..]
+        if self
+            .slots
+            .get(self.active)
+            .is_some_and(|slot| slot.row == self.active_row)
+            && let Some(offset) = self.slots[self.active + 1..]
                 .iter()
-                .find(|&&index| !self.slots[index].closing)
+                .position(|slot| slot.row == self.active_row && !slot.closing)
         {
+            let target = self.active + 1 + offset;
             self.set_active(target, cx);
             self.begin_action_capture("focus_right", window);
             self.focus_active(window, cx);
@@ -4287,12 +4291,18 @@ impl Workspace {
             .slots
             .get(self.active)
             .map(|slot| slot.panel.entity_id());
-        let owner = self
-            .slots
-            .iter()
-            .position(|slot| !slot.closing && slot.panel.read(cx).owns_keyboard_focus(window, cx));
-        if let Some(index) = owner
-            && index != self.active
+        // During a camera pan the new composer normally already owns focus.
+        // Check it first rather than reading every preceding panel's input and
+        // selection entities on every frame. Only a mismatch needs a search.
+        let in_active = self.slots.get(self.active).is_some_and(|slot| {
+            !slot.closing && slot.panel.read(cx).owns_keyboard_focus(window, cx)
+        });
+        if !in_active
+            && let Some((index, _)) = self.slots.iter().enumerate().find(|(index, slot)| {
+                *index != self.active
+                    && !slot.closing
+                    && slot.panel.read(cx).owns_keyboard_focus(window, cx)
+            })
         {
             if self.focus_synced_active == active {
                 self.set_active(index, cx);
@@ -5897,6 +5907,8 @@ impl Workspace {
             .filter(|row| row.open && !row.collapsed)
             .map(|row| row.session.session_id.clone())
             .collect::<Vec<_>>();
+        // All visible gesture handlers share the same immutable render-time order.
+        let selection_order = std::rc::Rc::new(selection_order);
         self.sidebar_selection.retain(&selection_order);
         // Keep only visible rows (plus a small overscan) in GPUI's layout and
         // text-shaping work. Hover invalidates this view, so eagerly building

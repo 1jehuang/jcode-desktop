@@ -586,6 +586,9 @@ pub struct Panel {
     applet_rows_version: u64,
     /// Transcript-derived data reused while its inputs are unchanged.
     transcript_derived: Option<TranscriptDerived>,
+    /// Shared by session navigation, tab rings, and minimap reads. None progress
+    /// is cached too, so navigation never walks an unchanged todo-free history.
+    todo_progress: std::cell::Cell<(u64, Option<(usize, usize)>)>,
     /// Live tool timing: start instants while running, final durations after.
     tool_started: HashMap<String, Instant>,
     tool_durations: HashMap<String, Duration>,
@@ -1044,6 +1047,7 @@ impl Panel {
             applet_rows: Vec::new(),
             applet_rows_version: 0,
             transcript_derived: None,
+            todo_progress: Default::default(),
             tool_started: HashMap::new(),
             tool_durations: HashMap::new(),
             running_tool_tickers: Default::default(),
@@ -3276,6 +3280,17 @@ impl Panel {
     }
 
     pub(crate) fn latest_todo_progress(&self) -> Option<(usize, usize)> {
+        let revision = self.items.revision();
+        let (cached_revision, progress) = self.todo_progress.get();
+        if cached_revision == revision {
+            return progress;
+        }
+        let progress = self.compute_todo_progress();
+        self.todo_progress.set((revision, progress));
+        progress
+    }
+
+    fn compute_todo_progress(&self) -> Option<(usize, usize)> {
         self.items.iter().rev().find_map(|item| {
             let Item::Todos(payload) = item else {
                 return None;

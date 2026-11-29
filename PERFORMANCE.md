@@ -1,5 +1,46 @@
 # Interaction latency profile
 
+## Left/right navigation and large session lists, 2026-11-29 (UTC)
+
+Horizontal shortcuts now search outward from the active panel without building
+an index of the entire row. While panning, a frame checks the selected panel for
+keyboard focus first. Focus that moved independently still takes the full lookup.
+Tab labels and click targets use adjacent edges when the stack is ordered, with
+the original higher-layer clipping rules for popped or crossing tabs. Differential
+tests cover crowded groups, tiny windows, hover and motion across neighbours.
+
+The release `tab_exposure_profile` microbenchmark times the resting hit slots for
+one row, **not** a whole frame. At 6, 64 and 256 tabs respectively, old/new times
+were 117/19 ns, 2,752/111 ns and 40,148/480 ns per layout. To reproduce:
+
+```
+justrust test --release -p jcode-desktop-ui --lib tab_exposure_profile -- --ignored --nocapture
+```
+
+Sidebar gesture handlers share one immutable session order rather than copying
+it for each visible row. Tab rings, sidebar metadata and the minimap share one
+todo-progress result per transcript revision, including the no-todo case.
+`navigation_todo_progress_profile` exercises the cached and uncached paths on a
+4,096-message history. Side-document reconciliation also reuses its existing
+page index and searches for an existing panel once rather than twice per page.
+
+Native measurements used `scripts/perf-suite.py --scenario navigate --retention
+on --panels 6 --panel-width 0.5 --transcript all --display wayland --repeats 3
+--seconds 9` on the private 120 Hz compositor. The table reports batch medians.
+The first candidate borrowed the todo payload on a cache miss; the final candidate
+preserves the checkout's original miss path. Both cache hits are identical.
+
+| | Before | First candidate | Final candidate | Before again |
+| --- | ---: | ---: | ---: | ---: |
+| Mean draw (ms) | 6.70 | 6.63 | 7.35 | 6.95 |
+| Animation FPS | 94.9 | 98.0 | 93.2 | 97.1 |
+| Maximum input-to-frame (ms) | 43.8 | 43.6 | 43.5 | 44.6 |
+
+These runs do **not** show a consistent whole-window FPS or draw-time improvement.
+The demonstrated gains are in the work that scales with tab count and history
+length. Raw runs and the private three-panel focus screenshot are under
+`target/perf-opt/nav-nov29/`.
+
 ## Scene-bounds insertion follow-up, 2026-11-28 (UTC)
 
 GPUI `dfe07878a11c40a76863f8ece165a764b1033c06` avoids rescanning every sibling
