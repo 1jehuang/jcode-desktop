@@ -37,3 +37,10 @@ python3 scripts/long-frame-report.py target/perf/edges/on-flat-0/horizontal-fram
 For an active interval, `outside_work_us + current_draw_us + current_present_us` reconstructs the time between consecutive present **ends**. This is app-side timing. A long present call alone does not establish a GPU stall. Collection is opt-in and the acceptance gate rejects it. In one 30-second diagnostic of the six populated panels, 129 of 2,693 active intervals crossed the missed-slot threshold. Draw was the largest component in 120, the present call in six, and time outside both in three. The median draw on those 129 intervals was 11.13 ms. Do not compare those instrumented totals against unprofiled FPS.
 
 Changing the animation fallback to a 16 ms watchdog did not help: median active throughput fell to 113.8 FPS over three 15-second runs. That experiment was not shipped.
+
+Three further 30-second repeats used `3f46cf8` as the control. An experimental renderer shared Markdown strings and moved the fitted prompt fill into the selection canvas. Although 55 focused tests passed, it did not improve the loaded navigation gate and was withdrawn. The rows below report all runs, in order, not the best one.
+
+| Build | Active FPS | Mean draw (ms) | Estimated missed slots | Worst interval (ms) |
+| --- | --- | --- | --- | --- |
+| Control | 121.2 / 122.1 / 124.5 | 4.10 / 3.99 / 3.82 | 74 / 60 / 5 | 20.97 / 37.85 / 16.97 |
+| Experimental | 118.6 / 118.8 / 121.5 | 4.52 / 4.52 / 4.09 | 126 / 106 / 74 | 18.20 / 17.73 / 16.45 |
