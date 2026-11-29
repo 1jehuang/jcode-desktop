@@ -124,7 +124,7 @@ impl Default for WorkspaceConfig {
             pinned_working_dir: None,
             default_remote_host: None,
             remote_hosts: Vec::new(),
-            sidebar: true,
+            sidebar: false,
             showcase_keys: true,
             coaching_hints: true,
             // Listing sessions can touch a very large on-disk index. Live

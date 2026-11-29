@@ -778,6 +778,8 @@ pub struct Workspace {
     account_menu: account_menu::State,
     compact_sidebar_open: bool,
     compact_sidebar_motion: responsive::VisibilityMotion,
+    sidebar_hover_open: bool,
+    sidebar_hover_motion: responsive::VisibilityMotion,
     last_canvas_width: Option<f32>,
     // Temporarily hidden. Keep the renderer available for re-enabling later.
     show_minimap: bool,
@@ -1126,6 +1128,8 @@ impl Workspace {
             show_sidebar: sidebar_enabled(&launch.args, crate::config::get().workspace.sidebar),
             compact_sidebar_open: false,
             compact_sidebar_motion: responsive::VisibilityMotion::default(),
+            sidebar_hover_open: false,
+            sidebar_hover_motion: responsive::VisibilityMotion::default(),
             last_canvas_width: None,
             sidebar_view: SidebarView::Sessions,
             worktrees: sidebar_worktrees::State::default(),
@@ -1516,6 +1520,8 @@ impl Workspace {
             folder_frame: Default::default(),
             compact_sidebar_open: false,
             compact_sidebar_motion: responsive::VisibilityMotion::default(),
+            sidebar_hover_open: false,
+            sidebar_hover_motion: responsive::VisibilityMotion::default(),
             last_canvas_width: None,
             sidebar_view: SidebarView::Sessions,
             worktrees: sidebar_worktrees::State::default(),
@@ -4662,6 +4668,18 @@ impl Workspace {
             .h(px(panel_h));
 
         let folders = self.layout_mode == crate::config::LayoutMode::FolderTabs;
+        let visible_panels = {
+            let mut panel_left = 0.0;
+            let mut count = 0usize;
+            for &(index, width, order_offset, _) in &panels {
+                let left = panel_left + order_offset;
+                panel_left += width + GAP;
+                if index == self.active || strip_panel_visible(left, width, camera_x, viewport_w) {
+                    count += 1;
+                }
+            }
+            count
+        };
         let mut panel_left = 0.0;
         let mut active_surface = None;
         // Capture actual painted bounds, including camera/width/order animation
@@ -4694,6 +4712,7 @@ impl Workspace {
             if !focused && !strip_panel_visible(left, width, camera_x, viewport_w) {
                 continue;
             }
+            let show_focus_ring = focused && visible_panels > 1;
             let surface = div()
                 .id(("panel", index))
                 .absolute()
@@ -4712,7 +4731,7 @@ impl Workspace {
                 .when(!folders, |el| {
                     el.rounded(px(CORNER_RADIUS))
                         .border_1()
-                        .border_color(if focused {
+                        .border_color(if show_focus_ring {
                             Theme::global().PANEL_BORDER_FOCUS
                         } else {
                             Theme::global().PANEL_BORDER
@@ -4796,7 +4815,7 @@ impl Workspace {
                         .child(slot.panel.clone())
                         .into_any_element()
                 })
-                .when(focused, |el| {
+                .when(show_focus_ring, |el| {
                     el.child(
                         div()
                             .debug_selector(|| "panel-focus-ring".into())
@@ -8515,7 +8534,7 @@ impl Render for Workspace {
         updates::ensure_release_check();
         let _render_scope = crate::render_stats::scope("Workspace");
         Theme::sync_window_background(window, &mut self.window_background);
-        if self.show_sidebar {
+        if self.show_sidebar || self.sidebar_hover_open {
             self.refresh_sidebar_panel_metadata(cx);
         }
         if let Some(slot) = self.slots.get(self.active)
@@ -8573,6 +8592,9 @@ impl Render for Workspace {
         if !compact || !self.show_sidebar {
             self.compact_sidebar_open = false;
         }
+        if compact || self.show_sidebar {
+            self.sidebar_hover_open = false;
+        }
         let drawer_duration = if cx.reduce_motion() || !compact || !self.show_sidebar {
             std::time::Duration::ZERO
         } else {
@@ -8584,6 +8606,19 @@ impl Render for Workspace {
             drawer_duration,
         );
         if self.compact_sidebar_motion.is_animating() {
+            window.request_animation_frame();
+        }
+        let hover_sidebar_duration = if cx.reduce_motion() || compact || self.show_sidebar {
+            std::time::Duration::ZERO
+        } else {
+            transition::policy(Transition::Overlay).duration
+        };
+        let hover_sidebar_progress = self.sidebar_hover_motion.update(
+            self.sidebar_hover_open,
+            render_started,
+            hover_sidebar_duration,
+        );
+        if self.sidebar_hover_motion.is_animating() {
             window.request_animation_frame();
         }
         let sidebar_chrome = self
@@ -8903,6 +8938,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .flex_row()
+                    .on_mouse_move(cx.listener(Self::handle_sidebar_hover_mouse_move))
                     .when(self.show_sidebar && !compact, |root| {
                         root.child(sidebar_chrome)
                             .child(self.render_sidebar_resize_handle(cx))
@@ -8960,6 +8996,16 @@ impl Render for Workspace {
                                     }),
                             ),
                     ),
+            )
+            .when(
+                !compact && !self.show_sidebar && self.sidebar_hover_open,
+                |root| {
+                    root.child(self.render_hover_sidebar_overlay(
+                        fullscreen,
+                        hover_sidebar_progress,
+                        cx,
+                    ))
+                },
             )
             .when(
                 compact && self.show_sidebar && self.compact_sidebar_open,
