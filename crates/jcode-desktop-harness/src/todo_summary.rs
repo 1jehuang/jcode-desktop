@@ -93,8 +93,8 @@ fn combined_text(goals: &[TodoGoal], field: fn(&TodoGoal) -> Option<&str>) -> Op
 mod tests {
     use super::*;
     use jcode_base::todo::{
-        Autonomy, DeliveryState, Difficulty, FeedbackLoopCoverage, FeedbackLoopRelevance,
-        FeedbackLoopState, FeedbackLoopTraceability, IterationMaturity,
+        Autonomy, Difficulty, FeedbackLoopCoverage, FeedbackLoopRelevance, FeedbackLoopState,
+        FeedbackLoopTraceability, IterationMaturity,
     };
 
     fn completed() -> TodoGoal {
@@ -104,7 +104,10 @@ mod tests {
             feedback_loop_relevance: Some(FeedbackLoopRelevance::AcceptanceAligned),
             feedback_loop_coverage: Some(FeedbackLoopCoverage::EdgeAndIntegrationPaths),
             feedback_loop_traceability: Some(FeedbackLoopTraceability::Complete),
-            delivery_state: Some(DeliveryState::Delivered),
+            // Use a wire value recognized by both the pinned and development SDKs.
+            delivery_state: Some(
+                serde_json::from_value(serde_json::json!("outcome_delivered")).unwrap(),
+            ),
             difficulty: Some(Difficulty::Involved),
             autonomy: Some(Autonomy::Stewardship),
             iteration_maturity: Some(IterationMaturity::OutcomeReached),
@@ -136,7 +139,8 @@ mod tests {
         active.feedback_loop_relevance = Some(FeedbackLoopRelevance::Synthetic);
         active.feedback_loop_coverage = Some(FeedbackLoopCoverage::Narrow);
         active.feedback_loop_traceability = Some(FeedbackLoopTraceability::Unmapped);
-        active.delivery_state = Some(DeliveryState::PartiallyDelivered);
+        active.delivery_state =
+            Some(serde_json::from_value(serde_json::json!("change_made")).unwrap());
         active.autonomy = Some(Autonomy::RequestedOnly);
         active.iteration_maturity = Some(IterationMaturity::Improving);
         let summary = aggregate(&[completed(), active.clone()]).unwrap();
