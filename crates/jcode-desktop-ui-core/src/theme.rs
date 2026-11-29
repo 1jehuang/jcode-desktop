@@ -363,6 +363,7 @@ impl Theme {
 pub enum ThemePreset {
     WarmNeutral,
     WarmStudio,
+    #[default]
     NeutralDark,
     NeutralLight,
     Midnight,
@@ -377,7 +378,6 @@ pub enum ThemePreset {
     Silver,
     LightNeutral,
     DarkNeutral,
-    #[default]
     PureBlack,
     Glass,
 }
@@ -489,7 +489,7 @@ impl ThemePreset {
 // Publish palette and transition status together, so stable readers cannot
 // observe a new target before its fade is installed. No extra cache is needed.
 const TRANSITIONING: usize = 1 << (usize::BITS - 1);
-static ACTIVE_THEME: AtomicUsize = AtomicUsize::new(ThemePreset::PureBlack.index());
+static ACTIVE_THEME: AtomicUsize = AtomicUsize::new(ThemePreset::NeutralDark.index());
 
 fn select_theme(target: usize, animate: bool) {
     let _ = themes();
@@ -1268,9 +1268,9 @@ mod tests {
             current = current.next();
         }
         assert_eq!(current, ThemePreset::WarmNeutral);
-        assert_eq!(ThemePreset::default(), ThemePreset::PureBlack);
-        assert_eq!(ThemePreset::from_id("unknown"), ThemePreset::PureBlack);
-        assert_eq!(ThemePreset::from_id(""), ThemePreset::PureBlack);
+        assert_eq!(ThemePreset::default(), ThemePreset::NeutralDark);
+        assert_eq!(ThemePreset::from_id("unknown"), ThemePreset::NeutralDark);
+        assert_eq!(ThemePreset::from_id(""), ThemePreset::NeutralDark);
     }
 
     #[test]
