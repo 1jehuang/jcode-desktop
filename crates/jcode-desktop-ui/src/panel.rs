@@ -5342,19 +5342,12 @@ impl Render for Panel {
                         cx,
                     ))
             }))
-            .children(pinned_prompt.map(|prompt| {
-                div()
-                    .flex_none()
-                    .w_full()
-                    .when(!has_pinned_todo, |header| header.mt_2())
-                    .child(prompt)
-            }))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .when(!has_pinned_todo && !has_pinned_prompt, |body| body.mt_2())
+                    .when(!has_pinned_todo, |body| body.mt_2())
                     // Pace both wheel and touchpad movement on display frames.
                     // Precise deltas use a much shorter smoothing window so
                     // native gesture control stays responsive.
