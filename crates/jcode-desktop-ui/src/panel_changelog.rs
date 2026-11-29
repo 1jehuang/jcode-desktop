@@ -135,24 +135,50 @@ fn release_heading(version: String, date: String) -> gpui::Div {
         })
 }
 
-fn running_build() -> gpui::Div {
+fn running_build(headline: Option<String>) -> gpui::Div {
+    let theme = Theme::global();
     div()
         .debug_selector(|| "update-running-build".into())
         .flex()
-        .flex_wrap()
-        .gap_1()
-        .text_size(px(12.))
-        .text_color(Theme::global().TEXT_DIM)
+        .flex_col()
+        .gap_2()
         .child(
             div()
-                .debug_selector(|| "update-version".into())
-                .child(crate::build_info::version()),
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x_3()
+                .gap_y_1()
+                .child(
+                    div()
+                        .debug_selector(|| "update-version".into())
+                        .text_size(px(30.))
+                        .line_height(px(36.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.TEXT)
+                        .child(crate::build_info::version()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.TEXT_DIM)
+                        .child(format!(
+                            "{} · {}",
+                            crate::build_info::revision(),
+                            crate::build_info::age(),
+                        )),
+                ),
         )
-        .child(format!(
-            "· {} · {}",
-            crate::build_info::revision(),
-            crate::build_info::age(),
-        ))
+        .when_some(headline, |el, headline| {
+            el.child(
+                div()
+                    .debug_selector(|| "update-headline".into())
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .text_color(theme.TEXT_DIM)
+                    .child(headline),
+            )
+        })
 }
 
 fn pill(id: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -216,21 +242,8 @@ impl Panel {
                             .flex()
                             .flex_col()
                             .gap_8()
-                            // The version appears once, in the dim line under the headline.
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(px(24.))
-                                            .line_height(px(32.))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(overview.headline.unwrap_or(overview.title)),
-                                    )
-                                    .child(running_build()),
-                            )
+                            // The version leads as the main title, followed by the editorial headline.
+                            .child(running_build(overview.headline))
                             .children(overview.sections.into_iter().map(|section| {
                                 if section.label == "Themes" {
                                     let version = notes_version.clone();
@@ -255,7 +268,7 @@ impl Panel {
                             })),
                     );
                 } else {
-                    content = content.child(running_build());
+                    content = content.child(running_build(None));
                 }
                 content = content.child(
                     div()
@@ -446,12 +459,28 @@ mod tests {
         });
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("update-summary").is_some());
-        assert!(vcx.debug_bounds("update-version").is_some());
+        let version_bounds = vcx
+            .debug_bounds("update-version")
+            .expect("version title renders");
         assert!(vcx.debug_bounds("update-running-build").is_some());
+        let overview = update_notes::release_overview();
         assert_eq!(
             vcx.debug_bounds("update-release-overview").is_some(),
-            update_notes::release_overview().is_some(),
+            overview.is_some(),
         );
+        if overview
+            .as_ref()
+            .and_then(|overview| overview.headline.as_ref())
+            .is_some()
+        {
+            let headline_bounds = vcx
+                .debug_bounds("update-headline")
+                .expect("headline renders below version");
+            assert!(
+                version_bounds.origin.y < headline_bounds.origin.y,
+                "version title must appear above the release headline"
+            );
+        }
         assert!(vcx.debug_bounds("update-history").is_none());
         assert!(vcx.debug_bounds("update-build").is_none());
         assert!(vcx.debug_bounds("updates-build").is_none());
