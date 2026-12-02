@@ -364,7 +364,9 @@ impl Panel {
                     .w_full()
                     .min_w_0()
                     .px_2()
-                    .pb_2()
+                    // Match the side inset so the pill row does not sit
+                    // flush against the panel's bottom border.
+                    .pb(px(12.))
                     .bg(veil(DOCK_VEIL_ALPHA))
                     .when(self.recovery_picker_open, |el| {
                         el.child(self.render_recovery_model_picker(cx))
