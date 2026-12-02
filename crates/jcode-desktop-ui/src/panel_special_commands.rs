@@ -9,6 +9,7 @@ enum SpecialCommand {
     Subscribe,
     SwarmPrompt,
     Dictation,
+    Jarvis,
     Usage(&'static str),
 }
 
@@ -56,6 +57,7 @@ fn parse_special_command(content: &str) -> Option<SpecialCommand> {
         ),
         "/swarm-prompt" => exact(SwarmPrompt, "Usage: `/swarm-prompt`."),
         "/dictate" | "/dictation" => exact(Dictation, "Usage: `/dictate` or `/dictation`."),
+        "/jarvis" => exact(Jarvis, "Usage: `/jarvis`. Toggles hands-free Jarvis mode."),
         _ => return None,
     })
 }
@@ -185,6 +187,12 @@ impl Panel {
                             cx.notify();
                         });
                     }).detach();
+                }
+            }
+            SpecialCommand::Jarvis => {
+                self.toggle_jarvis(cx);
+                if self.jarvis_active() {
+                    self.items.push(Item::Assistant("Jarvis mode is on. Speak naturally, requests directed at me are sent automatically and replies are read aloud. Press Ctrl+Shift+J (or `/jarvis`) to stop.".into()));
                 }
             }
             SpecialCommand::Dictation => {

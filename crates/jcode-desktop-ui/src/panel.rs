@@ -149,6 +149,8 @@ pub(crate) use tab_outline::TabRing;
 mod tool_streaming;
 #[path = "panel_usage.rs"]
 pub(crate) mod usage;
+#[path = "panel_jarvis.rs"]
+pub(crate) mod jarvis;
 #[path = "panel_voice.rs"]
 pub(crate) mod voice;
 pub use side_document::SideDocumentSnapshot;
@@ -506,6 +508,7 @@ pub struct Panel {
     pub(super) show_build_footer: bool,
     voice: voice::VoiceState,
     image_pane_open: bool,
+    jarvis: jarvis::JarvisState,
     image_pane_selected: Option<usize>,
     image_pane_scroll: ScrollHandle,
     image_pane_stacked: bool,
@@ -994,6 +997,7 @@ impl Panel {
             image_pane_open: false,
             image_pane_selected: None,
             image_pane_scroll: ScrollHandle::new(),
+            jarvis: jarvis::JarvisState::default(),
             image_pane_stacked: false,
             image_preview: None,
             diff_review: None,
@@ -5277,6 +5281,9 @@ impl Render for Panel {
                 }),
             )
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            .on_action(cx.listener(|panel, _: &jarvis::ToggleJarvis, _, cx| {
+                panel.toggle_jarvis(cx);
+            }))
                 if this.resume_composer_typing(event, false, window, cx) {
                     cx.stop_propagation();
                 }

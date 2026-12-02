@@ -383,6 +383,7 @@ impl Panel {
                             .flex_col()
                             .gap_2()
                             .children(self.render_prompt_queue(cx))
+                            .children(self.render_jarvis_pill(cx))
                             .children(self.render_voice_pending())
                             .child(self.render_composer(window, cx))
                             .child(startup::input_marker(input_bounds)),
