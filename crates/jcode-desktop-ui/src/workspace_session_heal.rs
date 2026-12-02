@@ -4,19 +4,13 @@
 //! expired reload handoffs, and session files can be removed externally.
 //! Instead of wedging the panel in an infinite "Connection lost. Reconnecting…"
 //! loop, replace the missing session in place with a fresh session while
-//! preserving focus, working directory, composer draft, collection membership,
-//! and any unaccepted user prompts.
+//! preserving focus, working directory, composer draft, and any unaccepted user prompts.
 use super::*;
 
 impl Workspace {
     pub(super) fn heal_missing_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
         self.set_cloud_transport_connected(session_id, false);
         self.sessions.retain(|s| s.session_id != session_id);
-        let collection_id = self
-            .collections
-            .store
-            .collection_of(session_id)
-            .map(|collection| collection.id.clone());
 
         let matching: Vec<Entity<Panel>> = self
             .slots
@@ -61,17 +55,6 @@ impl Workspace {
                 panel.heal_missing_session(request_id.clone(), working_dir.clone(), cx)
             });
 
-            let mut updated_pending_collection = false;
-            for (draft, _) in &mut self.pending_collection_drafts {
-                if *draft == previous {
-                    draft.clone_from(&request_id);
-                    updated_pending_collection = true;
-                }
-            }
-            if !updated_pending_collection && let Some(collection_id) = collection_id.clone() {
-                self.pending_collection_drafts
-                    .push((request_id.clone(), collection_id));
-            }
 
             if let Some(host) = remote_host {
                 let host = remotes::new_session_host(&host).to_owned();

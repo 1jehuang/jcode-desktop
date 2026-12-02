@@ -337,38 +337,6 @@ impl Workspace {
                 ),
             )
             .child(
-                // Icon-only, like hide: four labelled pills do not fit 224px.
-                div()
-                    .id("sidebar-new-collection")
-                    .debug_selector(|| "sidebar-new-collection".into())
-                    .flex_none()
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(Theme::global().TOOL_BG)
-                    .hover(|el| el.bg(Theme::global().PANEL_BG))
-                    .tooltip(|_, cx| {
-                        cx.new(|_| {
-                            remotes::HeaderTooltip(
-                                "New collection: group chats your own way".into(),
-                            )
-                        })
-                        .into()
-                    })
-                    .child(icon(sidebar_collections::COLLECTION_ICON, 13.0))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.begin_new_collection(None, window, cx);
-                        }),
-                    ),
-            )
-            .child(
                 div()
                     .id("sidebar-hide")
                     .debug_selector(|| "sidebar-hide".into())

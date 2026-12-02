@@ -64,11 +64,6 @@ impl Workspace {
         let previous = panel.update(cx, |panel, cx| {
             panel.retarget_draft(request_id.clone(), directory.to_owned(), cx)
         });
-        for (draft, _) in &mut self.pending_collection_drafts {
-            if *draft == previous {
-                draft.clone_from(&request_id);
-            }
-        }
         // A draft that was still being created is unwatched when its reply
         // finds no panel. An established one is released here.
         if !Panel::is_pending_session_id(&previous) {

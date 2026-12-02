@@ -60,8 +60,6 @@ pub(crate) mod change_review;
 mod account_menu;
 #[path = "sidebar_account.rs"]
 mod sidebar_account;
-#[path = "sidebar_collections.rs"]
-mod sidebar_collections;
 #[path = "sidebar_edits.rs"]
 mod sidebar_edits;
 #[path = "sidebar_gesture.rs"]
@@ -792,10 +790,6 @@ pub struct Workspace {
     folder_frame: folder_surface::SharedFrame,
     sidebar_view: SidebarView,
     worktrees: sidebar_worktrees::State,
-    /// User-created collections of sessions (issue #7).
-    collections: sidebar_collections::State,
-    /// Drafts started inside a collection: (draft request id, collection id).
-    pending_collection_drafts: Vec<(String, String)>,
     tutorial_page: usize,
     onboarding_launch: onboarding_simulator::LaunchState,
     expanded_directories: HashSet<PathBuf>,
@@ -1141,8 +1135,6 @@ impl Workspace {
             last_canvas_width: None,
             sidebar_view: SidebarView::Sessions,
             worktrees: sidebar_worktrees::State::default(),
-            collections: Default::default(),
-            pending_collection_drafts: Vec::new(),
             tutorial_page: 0,
             onboarding_launch: onboarding_simulator::LaunchState::default(),
             expanded_directories: HashSet::new(),
@@ -1312,7 +1304,6 @@ impl Workspace {
             workspace.sessions = vec![session.clone()];
             workspace.active = workspace.open_session(session, cx);
             workspace.init_worktree_fixture(cx);
-            workspace.init_collections_fixture();
             if std::env::var_os("JCODE_DESKTOP_SCREENSHOT_SWARM").is_some() {
                 for (index, (label, status)) in [
                     ("API reviewer", "working"),
@@ -1443,8 +1434,6 @@ impl Workspace {
         workspace.start_preview_control(cx);
         workspace.start_global_voice(window, cx);
         workspace.detect_account_imports(cx);
-        workspace.load_collections(cx);
-        workspace.open_collections_fixture_form(window, cx);
         workspace
     }
 
@@ -1534,8 +1523,6 @@ impl Workspace {
             last_canvas_width: None,
             sidebar_view: SidebarView::Sessions,
             worktrees: sidebar_worktrees::State::default(),
-            collections: Default::default(),
-            pending_collection_drafts: Vec::new(),
             tutorial_page: 0,
             onboarding_launch: onboarding_simulator::LaunchState::default(),
             expanded_directories: HashSet::new(),
@@ -2314,9 +2301,6 @@ impl Workspace {
                         let working_dir = session.working_dir.clone();
                         slot.panel
                             .update(cx, |panel, cx| panel.attach_startup_session(session, cx));
-                        if let Some(request_id) = request_id.as_deref() {
-                            self.resolve_collection_draft(request_id, &session_id, cx);
-                        }
                         if request_id
                             .as_deref()
                             .is_some_and(crate::publish::is_publish_draft)
@@ -2335,8 +2319,6 @@ impl Workspace {
                     } else {
                         // The user closed the draft during startup. Do not
                         // reopen it or steal focus when creation finishes.
-                        self.pending_collection_drafts
-                            .retain(|(draft, _)| Some(draft.as_str()) != request_id.as_deref());
                         self.bridge.send(Command::Unwatch {
                             session_id: session.session_id,
                         });
@@ -5783,58 +5765,19 @@ impl Workspace {
         // recency. Inside a project, threads group by checkout (the main
         // working tree first, then linked worktrees), and open panels precede
         // history within each checkout.
-        //
-        // User-created collections come first, in their own order, and take
-        // their sessions out of the directory groups below.
         let mut groups: Vec<(sidebar_projects::Project, usize, usize)> = Vec::new();
         let mut group_indices: HashMap<String, usize> = HashMap::new();
         let mut members: Vec<Vec<SidebarRow>> = Vec::new();
         let mut project_checkouts: Vec<Vec<sidebar_projects::Checkout>> = Vec::new();
-        let collection_order = self
-            .collections
-            .store
-            .collections
-            .iter()
-            .map(|c| c.id.clone())
-            .collect::<Vec<_>>();
-        let rank_collection = |session: &jcode_sdk::SessionInfo| {
-            self.collections
-                .collection_of(&session.session_id)
-                .and_then(|c| collection_order.iter().position(|id| *id == c.id))
-                .unwrap_or(usize::MAX)
-        };
-        let mut grouped = open_sessions
+        let grouped = open_sessions
             .into_iter()
             .map(|session| (true, session))
-            .chain(other_sessions.into_iter().map(|session| (false, session)))
-            .collect::<Vec<_>>();
-        // Stable: open-before-history and recency survive inside each group.
-        grouped.sort_by_key(|(_, session)| rank_collection(session));
+            .chain(other_sessions.into_iter().map(|session| (false, session)));
         for (live, session) in grouped {
             // open_marks contains exactly the non-closing local panel ids.
             let open = open_marks.contains_key(&session.session_id);
-            let collection = self
-                .collections
-                .collection_of(&session.session_id)
-                .map(|c| (c.id.clone(), c.name.clone()));
-            let (project, subdirectory) = match collection {
-                // Inside a collection, the session's folder is a detail line.
-                Some((id, name)) => (
-                    sidebar_projects::Project {
-                        key: sidebar_collections::key(&id),
-                        label: name,
-                        location: None,
-                    },
-                    sidebar_session_directory(&session),
-                ),
-                None => self.sidebar_projects.project(&session),
-            };
-            // Collections mix folders, so they never split into checkouts.
-            let checkout = if sidebar_collections::id_from_key(&project.key).is_some() {
-                None
-            } else {
-                self.sidebar_projects.checkout(&session)
-            };
+            let (project, subdirectory) = self.sidebar_projects.project(&session);
+            let checkout = self.sidebar_projects.checkout(&session);
             let index = match group_indices.get(&project.key).copied() {
                 Some(index) => index,
                 None => {
@@ -5930,10 +5873,7 @@ impl Workspace {
         let collapsed_projects = groups
             .iter()
             .map(|(project, live, _)| {
-                // A collection the user built stays open unless they fold it.
-                let default = sidebar_collections::id_from_key(&project.key).is_none()
-                    && any_live
-                    && *live == 0;
+                let default = any_live && *live == 0;
                 headers && self.sidebar_projects.collapsed(&project.key, default)
             })
             .collect::<Vec<_>>();
@@ -5957,8 +5897,9 @@ impl Workspace {
                 previous_checkout = Some(checkout);
                 // Live includes externally connected user clients, while
                 // row.open continues to mean navigation to a local panel.
-                if !collapsed && previous.is_none_or(|(live, _)| live != row.live) {
-                    row.section = Some(if row.live { "Live" } else { "Past" });
+                // Open sessions need no caption; only Past is labeled.
+                if !collapsed && !row.live && previous.is_none_or(|(live, _)| live) {
+                    row.section = Some("Past");
                 }
                 row.divider = !row.live
                     && previous.is_some_and(|(live, saved)| !live && saved && !row.session.saved);
@@ -6000,7 +5941,6 @@ impl Workspace {
                             .edit_stats
                             .as_ref()
                             .is_some_and(sidebar_edits::has_changes)),
-                    menu: self.collections.menu.as_deref() == Some(session.session_id.as_str()),
                 }
             })
             .collect::<Vec<_>>();
@@ -6036,25 +5976,6 @@ impl Workspace {
         }
         if let Some(form) = self.render_worktree_form(cx) {
             list = list.child(form);
-        }
-        if let Some(form) = self.render_collection_form(cx) {
-            list = list.child(form);
-        }
-        // Collections with no chats yet have no row to carry a header.
-        let empty_collections = self
-            .collections
-            .store
-            .collections
-            .iter()
-            .filter(|c| {
-                !groups
-                    .iter()
-                    .any(|(p, _, _)| p.key == sidebar_collections::key(&c.id))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        if let Some(empty) = self.render_empty_collections(&empty_collections, cx) {
-            list = list.child(empty);
         }
         if !self.sidebar_selection.ids.is_empty() {
             list = list.child(
@@ -6114,11 +6035,7 @@ impl Workspace {
                                 .when(sidebar_index + 1 == ordered_sessions.len(), |el| el.pb_2());
                             if row.header {
                                 let (project, _, count) = &groups[row.project];
-                                let header = if sidebar_collections::id_from_key(&project.key).is_some() {
-                                    this.render_collection_header(row.project, project, *count, collapsed_projects[row.project], cx)
-                                } else {
-                                    this.render_project_header(row.project, project, *count, collapsed_projects[row.project], project_branches[row.project].clone(), cx)
-                                };
+                                let header = this.render_project_header(row.project, project, *count, collapsed_projects[row.project], project_branches[row.project].clone(), cx);
                                 list = list
                                     .when(sidebar_index > 0, |el| el.pt_3())
                                     .child(header);
@@ -6198,10 +6115,6 @@ impl Workspace {
                             let pinned = session.saved;
                             let release_id = session.session_id.clone();
                             let release_out_id = session.session_id.clone();
-                            let menu_id = session.session_id.clone();
-                            let context_id = session.session_id.clone();
-                            let menu_open = this.collections.menu.as_deref() == Some(session.session_id.as_str());
-                            let menu_session = session.session_id.clone();
                             let selection_order = selection_order.clone();
                             let hovered = this.sidebar_hovered_session.as_deref() == Some(session.session_id.as_str());
                             let working = activity.is_some();
@@ -6278,14 +6191,6 @@ impl Workspace {
                                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(move |this, event, window, cx| {
                                         this.finish_sidebar_gesture(&release_out_id, false, event, window, cx);
                                     }))
-                                    // Right-click opens the same menu as the row's ⋯ button.
-                                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                        this.sidebar_gesture = None;
-                                        this.collections.menu = Some(context_id.clone());
-                                        cx.notify();
-                                    }))
                                     .on_scroll_wheel(cx.listener(|this, _, _, _| {
                                         this.sidebar_gesture = None;
                                     }))
@@ -6353,37 +6258,6 @@ impl Workspace {
                                             // swaps any spinner for the pin and close actions, so the
                                             // title can use the full width the rest of the time.
                                             .when(hovered || (pinned && !working), |row| row
-                                                // Collections: move this chat into one, or out.
-                                                .when(hovered, |row| row.child(
-                                                    div()
-                                                        .id(("sidebar-collection-button", sidebar_index))
-                                                        .debug_selector(move || format!("sidebar-collection-button-{sidebar_index}"))
-                                                        .flex_none()
-                                                        .size(px(18.0))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .rounded_full()
-                                                        .cursor_pointer()
-                                                        .text_size(px(12.0))
-                                                        .text_color(Theme::global().TEXT_DIM)
-                                                        .hover(|el| el.bg(Theme::global().TOOL_BG))
-                                                        .tooltip(|_, cx| {
-                                                            cx.new(|_| remotes::HeaderTooltip("Move to collection".into())).into()
-                                                        })
-                                                        .child("⋯")
-                                                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                                                            window.prevent_default();
-                                                            cx.stop_propagation();
-                                                            this.sidebar_gesture = None;
-                                                            this.collections.menu = if this.collections.menu.as_deref() == Some(menu_id.as_str()) {
-                                                                None
-                                                            } else {
-                                                                Some(menu_id.clone())
-                                                            };
-                                                            cx.notify();
-                                                        })),
-                                                ))
                                                 // Pinning is /save: pinned sessions sort to the top.
                                                 .child(
                                                     div()
@@ -6478,10 +6352,6 @@ impl Workspace {
                                         )
                                     }),
                             );
-                            if menu_open {
-                                let menu = this.render_collection_menu(&menu_session, cx);
-                                list = list.child(div().ml(px(28.0)).mr(px(crate::scrollbar::GUTTER + 8.0)).mb_1().child(menu));
-                            }
                             list.into_any_element()
                         })
                     },
@@ -9394,8 +9264,6 @@ struct SidebarSessionLayout {
     selected: bool,
     saved: bool,
     details: bool,
-    /// The row's "Move to collection" menu is open beneath it.
-    menu: bool,
 }
 
 struct SidebarRow {
@@ -9412,7 +9280,7 @@ struct SidebarRow {
     checkout: Option<sidebar_projects::Checkout>,
     /// First thread of a checkout, which carries its branch row.
     checkout_header: bool,
-    /// "Live" or "Past" caption above the first row of each group.
+    /// "Past" caption above the first closed row.
     section: Option<&'static str>,
     /// Nested swarm agents: (total, working).
     agents: (usize, usize),
@@ -11158,7 +11026,7 @@ mod tests {
                 workspace.sidebar_session_layout[0].session_id,
                 "session_fox_open"
             );
-            assert_eq!(workspace.sidebar_session_layout[0].section, Some("Live"));
+            assert_eq!(workspace.sidebar_session_layout[0].section, None);
             assert_eq!(workspace.sidebar_session_layout[1].section, Some("Past"));
             assert!(!workspace.sidebar_session_layout[1].divider);
         });
@@ -11246,7 +11114,7 @@ mod tests {
                     .iter()
                     .find(|row| row.session_id == "external-user")
                     .unwrap();
-                assert_eq!(external.section, Some("Live"));
+                assert_eq!(external.section, None);
                 assert!(
                     !external.open,
                     "external presence must not turn into local panel membership"

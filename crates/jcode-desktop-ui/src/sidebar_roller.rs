@@ -540,7 +540,7 @@ mod tests {
         let trigger = vcx.debug_bounds("sidebar-section-trigger").unwrap();
         vcx.update(|window, cx| window.simulate_mouse_move(trigger.center(), cx));
         vcx.run_until_parked();
-        let button = vcx.debug_bounds("sidebar-new-collection").unwrap();
+        let button = vcx.debug_bounds("sidebar-open-project").unwrap();
         let bridge = vcx.debug_bounds("sidebar-roller-popout").unwrap();
         assert!(
             bridge.contains(&button.center()),
@@ -552,7 +552,7 @@ mod tests {
         vcx.simulate_click(button.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
         assert!(
-            vcx.debug_bounds("collection-form").is_some(),
+            vcx.debug_bounds("folder-picker-list").is_some(),
             "sidebar button remains clickable with the menu open"
         );
     }
