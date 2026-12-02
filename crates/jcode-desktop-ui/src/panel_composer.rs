@@ -13,7 +13,7 @@ pub(super) const TAB_HEIGHT: f32 = 22.;
 /// Gap between the input and the pill row below it.
 const PILL_GAP: f32 = 6.;
 /// Clearance between the composer pill row and the panel's bottom edge.
-const COMPOSER_BOTTOM_INSET: f32 = 16.;
+const COMPOSER_BOTTOM_INSET: f32 = 22.;
 /// Distance from the input's right edge to the in-box voice button.
 const VOICE_INSET: f32 = 8.;
 /// Height of the soft ramp above the floating composer.
