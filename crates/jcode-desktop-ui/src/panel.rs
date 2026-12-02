@@ -5188,6 +5188,9 @@ impl Render for Panel {
                             .w_full()
                             .flex_none()
                             .px_4()
+                            // Same clearance from the focus ring as the
+                            // docked composer's pill row.
+                            .pb(px(composer::COMPOSER_BOTTOM_INSET))
                             .flex()
                             .justify_center()
                             .child(
