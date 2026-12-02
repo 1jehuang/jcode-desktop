@@ -290,3 +290,29 @@ fn clicking_the_dock_beside_the_composer_activates_its_panel(cx: &mut gpui::Test
     vcx.run_until_parked();
     workspace.read_with(vcx, |w, _| assert_eq!(w.active, 1));
 }
+
+#[gpui::test]
+fn focus_ring_hidden_when_only_one_panel_is_shown(cx: &mut gpui::TestAppContext) {
+    let (workspace, vcx) = two_conversations(cx);
+    assert!(
+        vcx.debug_bounds("panel-focus-ring").is_some(),
+        "focus ring should be shown when multiple panels are visible"
+    );
+
+    workspace.update(vcx, |w, cx| {
+        w.slots[0].width_fraction = 1.0;
+        w.slots[0]
+            .animated_width
+            .set(1.0, std::time::Instant::now() - std::time::Duration::from_secs(5));
+        w.camera_x[0] = 0.0;
+        w.camera_target[0] = 0.0;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    // A sliver of the neighbor may still peek past the edge. That must not
+    // count as a second visible panel.
+    assert!(
+        vcx.debug_bounds("panel-focus-ring").is_none(),
+        "focus ring should be hidden when only one panel is visible"
+    );
+}

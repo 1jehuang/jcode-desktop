@@ -4675,7 +4675,9 @@ impl Workspace {
             for &(index, width, order_offset, _) in &panels {
                 let left = panel_left + order_offset;
                 panel_left += width + GAP;
-                if index == self.active || strip_panel_visible(left, width, camera_x, viewport_w) {
+                if index == self.active
+                    || strip_panel_meaningfully_visible(left, width, camera_x, viewport_w)
+                {
                     count += 1;
                 }
             }
@@ -9736,6 +9738,14 @@ fn toggle_maximize(width: f32, restore: Option<f32>) -> (f32, Option<f32>) {
 fn strip_panel_visible(left: f32, width: f32, camera_x: f32, viewport: f32) -> bool {
     let start = left - camera_x;
     start < viewport && start + width > 0.0
+}
+
+/// True when enough of a panel is on screen to count as a second visible
+/// panel. A sliver peeking past the edge (strut or gap rounding) does not.
+fn strip_panel_meaningfully_visible(left: f32, width: f32, camera_x: f32, viewport: f32) -> bool {
+    let start = left - camera_x;
+    let shown = (start + width).min(viewport) - start.max(0.0);
+    shown >= (width * 0.25).max(48.0)
 }
 
 /// niri `center-focused-column "never"`: scroll the least amount that brings
