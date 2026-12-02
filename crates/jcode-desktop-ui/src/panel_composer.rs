@@ -11,7 +11,9 @@ use super::*;
 /// Pill height.
 pub(super) const TAB_HEIGHT: f32 = 22.;
 /// Gap between the input and the pill row below it.
-const PILL_GAP: f32 = 4.;
+const PILL_GAP: f32 = 6.;
+/// Clearance between the composer pill row and the panel's bottom edge.
+const COMPOSER_BOTTOM_INSET: f32 = 16.;
 /// Distance from the input's right edge to the in-box voice button.
 const VOICE_INSET: f32 = 8.;
 /// Height of the soft ramp above the floating composer.
@@ -364,9 +366,11 @@ impl Panel {
                     .w_full()
                     .min_w_0()
                     .px_2()
-                    // Match the side inset so the pill row does not sit
-                    // flush against the panel's bottom border.
-                    .pb(px(12.))
+                    // The pill row is the last thing in the panel. Give it
+                    // the same clearance from the bottom edge as transcript
+                    // text gets from the side edges (px_4), so it never
+                    // reads as crowding the focus ring.
+                    .pb(px(COMPOSER_BOTTOM_INSET))
                     .bg(veil(DOCK_VEIL_ALPHA))
                     .when(self.recovery_picker_open, |el| {
                         el.child(self.render_recovery_model_picker(cx))
