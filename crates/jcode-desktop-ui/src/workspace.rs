@@ -8540,8 +8540,20 @@ impl Render for Workspace {
         } else {
             0.
         };
-        let canvas_w =
-            (f32::from(viewport.width) - sidebar_width - connector_width - right_margin).max(0.0);
+        // Lay the canvas out at the hover sidebar's final width for the whole
+        // reveal. Animating the layout width re-wraps every panel each frame,
+        // which made the hover reveal stutter. The canvas slides instead.
+        let layout_sidebar_width = if self.sidebar_hover_open && !self.show_sidebar && !compact {
+            self.sidebar_custom_width
+        } else {
+            sidebar_width
+        };
+        let hover_sliding = layout_sidebar_width != sidebar_width;
+        let canvas_w = (f32::from(viewport.width)
+            - layout_sidebar_width
+            - connector_width
+            - right_margin)
+            .max(0.0);
         let viewport_w = canvas_w.max(1.0);
         if self.last_canvas_width != Some(viewport_w) {
             self.last_canvas_width = Some(viewport_w);
@@ -8866,11 +8878,15 @@ impl Render for Workspace {
                                 ),
                         )
                     })
+                    .when(hover_sliding, |root| root.overflow_hidden())
                     .child(
                         div()
                             .relative()
-                            .flex_1()
-                            .min_w_0()
+                            .when(!hover_sliding, |el| el.flex_1().min_w_0())
+                            .when(hover_sliding, |el| {
+                                el.flex_shrink_0()
+                                    .w(px(canvas_w + connector_width + right_margin))
+                            })
                             .min_h_0()
                             .flex()
                             .flex_col()
