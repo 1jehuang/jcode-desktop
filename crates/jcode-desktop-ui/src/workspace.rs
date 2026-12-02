@@ -4715,7 +4715,10 @@ impl Workspace {
             if !focused && !strip_panel_visible(left, width, camera_x, viewport_w) {
                 continue;
             }
-            let show_focus_ring = focused && visible_panels > 1;
+            // A maximized (full-width) panel is the only thing on screen, so
+            // never ring it even if a neighbor sliver peeks in.
+            let maximized = slot.width_fraction >= 0.99;
+            let show_focus_ring = focused && visible_panels > 1 && !maximized;
             let surface = div()
                 .id(("panel", index))
                 .absolute()
