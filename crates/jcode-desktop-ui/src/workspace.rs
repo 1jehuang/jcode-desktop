@@ -910,6 +910,7 @@ pub struct Workspace {
     fps_counter: crate::fps_counter::FpsCounter,
     action_capture: Option<ActionCapture>,
     animation_tick_task: Option<gpui::Task<()>>,
+    animation_tick_pending: std::rc::Rc<std::cell::Cell<bool>>,
     _bridge_task: gpui::Task<()>,
     _housekeeping_task: gpui::Task<()>,
     _stream_fixture: Option<gpui::Task<()>>,
@@ -1217,6 +1218,7 @@ impl Workspace {
             fps_counter: crate::fps_counter::FpsCounter::default(),
             action_capture: ActionCapture::from_env(),
             animation_tick_task: None,
+            animation_tick_pending: Default::default(),
             _bridge_task: bridge_task,
             _housekeeping_task: housekeeping_task,
             _stream_fixture: None,
@@ -1605,6 +1607,7 @@ impl Workspace {
             fps_counter: crate::fps_counter::FpsCounter::default(),
             action_capture: None,
             animation_tick_task: None,
+            animation_tick_pending: Default::default(),
             _bridge_task: cx.spawn(async move |_, _| {}),
             _housekeeping_task: cx.spawn(async move |_, _| {}),
             _stream_fixture: None,
@@ -4562,25 +4565,33 @@ impl Workspace {
     /// 20–30 Hz. A single coalesced timer wake keeps animation state advancing;
     /// the compositor still decides when the resulting frame is presented.
     fn ensure_animation_tick(&mut self, cx: &mut Context<Self>) {
-        if self.animation_tick_task.is_some() {
+        if self.animation_tick_pending.get() {
             return;
         }
+        self.animation_tick_pending.set(true);
+        let pending = self.animation_tick_pending.clone();
+        let entity_id = cx.entity_id();
+        // Read, never update: an update outside drawing invalidates every
+        // retained view that reads Workspace (the sidebar), so a mutable tick
+        // rebuilt the whole sidebar on every animation frame.
         self.animation_tick_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(8))
                 .await;
-            let _ = this.update(cx, |workspace, cx| {
-                workspace.animation_tick_task = None;
-                if workspace.animation_active()
-                    || workspace
-                        .action_capture
-                        .as_ref()
-                        .is_some_and(ActionCapture::is_pending)
-                {
-                    crate::render_stats::note("workspace-notify:animation-tick");
-                    cx.notify();
-                }
-            });
+            pending.set(false);
+            let active = this
+                .read_with(cx, |workspace, _| {
+                    workspace.animation_active()
+                        || workspace
+                            .action_capture
+                            .as_ref()
+                            .is_some_and(ActionCapture::is_pending)
+                })
+                .unwrap_or(false);
+            if active {
+                crate::render_stats::note("workspace-notify:animation-tick");
+                let _ = cx.update(|cx| cx.notify(entity_id));
+            }
         }));
     }
 
