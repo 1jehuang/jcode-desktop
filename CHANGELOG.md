@@ -1,6 +1,6 @@
 ## What's new
 
-### Jcode Desktop 0.7.0
+### Jcode Desktop 0.7.1
 
 A more fluid workspace, native recovery controls, and faster cloud chats.
 
