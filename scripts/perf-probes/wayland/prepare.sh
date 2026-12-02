@@ -14,7 +14,7 @@ archive() {
 }
 archive "${GPUI_REPO:-$HOME/gpui}" 2257af1a5628de64ff3ce385139aeb23e330bf74 present-engine engine.patch
 archive "${DESKTOP_REPO:-$here/../../..}" 3f46cf80611d35473974778f8589f07eb07ac8eb jcode-desktop desktop.patch
-archive "${JCODE_REPO:-$HOME/jcode}" d2be4dc6a31d56791dbd7ba7de5805e179fb1748 jcode
+archive "${JCODE_REPO:-$HOME/jcode}" be107994be22c315525275bc65c2d365b357a514 jcode
 cp -- "$here/PRESENTATION-TRACE.md" "$root/present-engine/"
 install -m 700 -- "$here/trace-desktop.sh" "$root/trace-desktop"
 printf '%s\n' "$root"

@@ -5280,10 +5280,10 @@ impl Render for Panel {
                     panel.step_effort(-1, cx);
                 }),
             )
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
             .on_action(cx.listener(|panel, _: &jarvis::ToggleJarvis, _, cx| {
                 panel.toggle_jarvis(cx);
             }))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if this.resume_composer_typing(event, false, window, cx) {
                     cx.stop_propagation();
                 }

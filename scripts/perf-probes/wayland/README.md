@@ -6,7 +6,7 @@ This is a reconstruction of the measured Linux probe, not a change to the shippi
 |---|---|---|
 | GPUI | `2257af1a5628de64ff3ce385139aeb23e330bf74` | `~/gpui` |
 | Desktop | `3f46cf80611d35473974778f8589f07eb07ac8eb` | checkout containing this README |
-| jcode (sibling SDK) | `d2be4dc6a31d56791dbd7ba7de5805e179fb1748` | `~/jcode` |
+| jcode (sibling SDK) | `be107994be22c315525275bc65c2d365b357a514` | `~/jcode` |
 
 ```bash
 # From the Desktop checkout. Optionally set GPUI_REPO, DESKTOP_REPO, JCODE_REPO
