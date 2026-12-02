@@ -1,5 +1,11 @@
 ## What's new
 
+### Jcode Desktop 0.7.3
+
+#### Fixes
+
+- Sidebar sessions no longer disappear after restarting or updating the app. Past sessions are saved with the window, and windows saved by older releases get their recent sessions back.
+
 ### Jcode Desktop 0.7.2
 
 A more fluid workspace, native recovery controls, and faster cloud chats.
