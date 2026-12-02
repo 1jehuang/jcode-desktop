@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn past_sessions_survive_reload_but_not_window_recovery(cx: &mut gpui::TestAppContext) {
+    fn past_sessions_survive_reload_and_window_recovery(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
             workspace
@@ -181,15 +181,18 @@ mod tests {
                 reload.sidebar_closed_sessions,
                 workspace.sidebar_closed_sessions
             );
-            assert!(
-                workspace
-                    .snapshot(window, cx)
-                    .unwrap()
-                    .sidebar_closed_sessions
-                    .is_empty()
-            );
+            let recovered = workspace.snapshot(window, cx).unwrap();
+            let recovered = WorkspaceSnapshot::decode(&recovered.encode().unwrap()).unwrap();
+            assert!(recovered.sidebar_closed_sessions.contains("closed-here"));
             workspace.apply_snapshot(reload, cx);
             assert!(workspace.sidebar_closed_sessions.contains("closed-here"));
+            assert!(!workspace.seed_sidebar_past);
+            // Snapshots from older releases dropped Past on restart. Reseed it.
+            let mut legacy = recovered;
+            legacy.sidebar_closed_sessions.clear();
+            legacy.sidebar_past_persisted = false;
+            workspace.apply_snapshot(legacy, cx);
+            assert!(workspace.seed_sidebar_past);
         });
     }
 }

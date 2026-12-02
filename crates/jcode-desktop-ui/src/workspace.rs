@@ -646,6 +646,10 @@ pub struct WorkspaceSnapshot {
     recent_accounts: Vec<String>,
     #[serde(default)]
     sidebar_closed_sessions: HashSet<String>,
+    /// False for snapshots written before Past survived restarts. Those
+    /// windows lost their Past list, so it is reseeded from recent sessions.
+    #[serde(default)]
+    sidebar_past_persisted: bool,
     #[serde(default)]
     sidebar_view: SidebarView,
     #[serde(default)]
@@ -842,6 +846,9 @@ pub struct Workspace {
     sessions: Vec<jcode_sdk::SessionInfo>,
     /// Past rows belong to this window only, never the durable session catalog.
     sidebar_closed_sessions: HashSet<String>,
+    /// Reseed Past from recent sessions on the next catalog load (legacy
+    /// snapshots that dropped Past across restarts and updates).
+    seed_sidebar_past: bool,
     /// Sessions the shared daemon is running a turn for right now, from its
     /// streaming markers, with the sidebar mark shown while no panel is open.
     /// Marks persist across polls so the orb animates instead of restarting.
@@ -1173,6 +1180,7 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
+            seed_sidebar_past: false,
             daemon_running: HashMap::new(),
             pinned_working_dir: crate::config::get().workspace.pinned_working_dir.clone(),
             remotes: remotes::Machines::from_config(),
@@ -1565,6 +1573,7 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
+            seed_sidebar_past: false,
             daemon_running: HashMap::new(),
             pinned_working_dir: None,
             remotes: remotes::Machines::default(),
@@ -1706,11 +1715,10 @@ impl Workspace {
             side_panel_snapshots: self.side_panel_snapshots.clone(),
             layout_mode: self.layout_mode,
             recent_accounts: self.recent_accounts.clone(),
-            sidebar_closed_sessions: if for_reload {
-                self.sidebar_closed_sessions.clone()
-            } else {
-                HashSet::new()
-            },
+            // Past belongs to this window, and a restarted or updated app
+            // restores the same window, so it must survive persistence too.
+            sidebar_closed_sessions: self.sidebar_closed_sessions.clone(),
+            sidebar_past_persisted: true,
             sidebar_view: self.sidebar_view,
             tutorial_page: self.tutorial_page,
             slots: slots
@@ -1751,6 +1759,8 @@ impl Workspace {
         self.side_panel_snapshots = snapshot.side_panel_snapshots;
         self.layout_mode = snapshot.layout_mode;
         self.recent_accounts = snapshot.recent_accounts;
+        self.seed_sidebar_past =
+            !snapshot.sidebar_past_persisted && snapshot.sidebar_closed_sessions.is_empty();
         self.sidebar_closed_sessions = snapshot.sidebar_closed_sessions;
         self.sidebar_view = snapshot.sidebar_view;
         self.tutorial_page = snapshot.tutorial_page.min(2);
@@ -2205,6 +2215,11 @@ impl Workspace {
                 }
             }
             Update::Sessions { sessions } => {
+                if self.seed_sidebar_past && !sessions.is_empty() {
+                    self.seed_sidebar_past = false;
+                    self.sidebar_closed_sessions
+                        .extend(legacy_sidebar_past_seed(&sessions));
+                }
                 if self.pinned_working_dir.is_none()
                     && let Some(directory) = most_used_working_dir(&sessions)
                 {
@@ -8821,12 +8836,17 @@ impl Render for Workspace {
                 ))
         });
 
+        // With a single panel, the chrome behind the top bar matches the
+        // focused panel so the window reads as one surface, not two tones.
+        let lone_panel = !folders
+            && overview_progress <= 0.0
+            && self.row_indices(self.active_row).count() == 1;
         let root = div()
             .size_full()
             .flex()
             .flex_col()
             .relative()
-            .bg(Theme::global().PANEL_BG)
+            .bg(Theme::global().panel_background(lone_panel))
             .when(folders, |el| {
                 el.child(folder_surface::background(self.folder_frame.clone()))
             })
@@ -9448,6 +9468,23 @@ fn sidebar_session_order(sessions: &[jcode_sdk::SessionInfo]) -> Vec<jcode_sdk::
     let mut ordered = sessions.to_vec();
     sort_sidebar_sessions(&mut ordered);
     ordered
+}
+
+/// Recent sessions to restore into Past for windows whose Past list was
+/// dropped by older releases on restart or update.
+const LEGACY_SIDEBAR_PAST_SEED: usize = 30;
+
+fn legacy_sidebar_past_seed(sessions: &[jcode_sdk::SessionInfo]) -> Vec<String> {
+    let mut recent = sessions
+        .iter()
+        .filter(|session| !session.archived && session.parent_session_id.is_none())
+        .collect::<Vec<_>>();
+    recent.sort_by_key(|session| std::cmp::Reverse(sidebar_session_recency_ms(session)));
+    recent
+        .into_iter()
+        .take(LEGACY_SIDEBAR_PAST_SEED)
+        .map(|session| session.session_id.clone())
+        .collect()
 }
 
 fn sort_sidebar_sessions(ordered: &mut [jcode_sdk::SessionInfo]) {
@@ -10142,6 +10179,7 @@ mod tests {
         let snapshot = WorkspaceSnapshot {
             launch: None,
             sidebar_closed_sessions: HashSet::new(),
+            sidebar_past_persisted: true,
             format_version: SNAPSHOT_FORMAT_VERSION,
             resume: resume::Snapshot::Closed,
             side_panel_snapshots: HashMap::new(),
@@ -10376,6 +10414,7 @@ mod tests {
                 WorkspaceSnapshot {
                     launch: None,
                     sidebar_closed_sessions: HashSet::new(),
+                    sidebar_past_persisted: true,
                     format_version: SNAPSHOT_FORMAT_VERSION,
                     resume: resume::Snapshot::Closed,
                     side_panel_snapshots: HashMap::new(),
