@@ -907,6 +907,7 @@ fn main() {
                             });
                             continue;
                         }
+                        #[cfg(unix)]
                         InstanceCommand::ReloadAndWait(reply) => {
                             cx.update(|cx| {
                                 rebuild_and_reload(
