@@ -17,7 +17,9 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -200,14 +202,67 @@ def verify_publication(tag):
     return public
 
 
-def post_to_discord(*, webhook_url, content):
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_ATTACHMENTS = 4
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def release_attachments(tag, *, root=ROOT):
+    """Before/after images added under changelog/discord/ since the previous release.
+
+    `desktop_selfdev before-after attach_to_release` writes them there. Never
+    raises: a git gap just means the announcement goes out without images.
+    """
+    try:
+        tags = NOTES.git("tag", "--list", "desktop-v*", cwd=root).split()
+        if tag not in tags:
+            return []
+        base = NOTES.previous_tag(tag, tags)
+        revs = [f"{base}..{tag}"] if base else [tag]
+        changed = subprocess.run(
+            ["git", "log", "--format=", "--name-only", "--diff-filter=AM", *revs, "--", "changelog/discord"],
+            cwd=root, capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    discord = (root / "changelog" / "discord").resolve()
+    found = []
+    for rel in sorted({line.strip() for line in changed.splitlines() if line.strip()}):
+        path = (root / rel).resolve()
+        if path.suffix.lower() in IMAGE_EXTENSIONS and path.parent == discord and path.is_file():
+            found.append(path)
+    return found[:MAX_ATTACHMENTS]
+
+
+def build_multipart(payload, attachments):
+    boundary = f"----jcode-desktop-{uuid.uuid4().hex}"
+    chunks = [f"--{boundary}\r\n".encode(), b'Content-Disposition: form-data; name="payload_json"\r\n',
+              b"Content-Type: application/json\r\n\r\n", json.dumps(payload).encode(), b"\r\n"]
+    for index, path in enumerate(attachments):
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", path.name)
+        chunks += [f"--{boundary}\r\n".encode(),
+                   f'Content-Disposition: form-data; name="files[{index}]"; filename="{name}"\r\n'.encode(),
+                   b"Content-Type: image/png\r\n\r\n" if path.suffix.lower() == ".png" else b"Content-Type: application/octet-stream\r\n\r\n",
+                   path.read_bytes(), b"\r\n"]
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def post_to_discord(*, webhook_url, content, attachments=None):
     try:
         parts = urllib.parse.urlsplit(webhook_url)
         if parts.scheme != "https" or parts.hostname not in {"discord.com", "discordapp.com"} or not parts.path.startswith("/api/webhooks/"):
             raise ValueError("Invalid webhook")
         query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k != "wait"] + [("wait", "true")]
         url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), ""))
-        result = request_json(url, method="POST", payload={"content": content, "allowed_mentions": {"parse": []}})
+        payload = {"content": content, "allowed_mentions": {"parse": []}}
+        if attachments:
+            data, content_type = build_multipart(payload, attachments)
+            request = urllib.request.Request(url, method="POST", data=data, headers={
+                "User-Agent": "jcode-desktop-release-bot/1.0", "Accept": "application/json", "Content-Type": content_type})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                result = json.load(response)
+        else:
+            result = request_json(url, method="POST", payload=payload)
         if not result.get("id"):
             raise ValueError("Missing Discord acknowledgement")
         return result
@@ -243,8 +298,11 @@ def announce_release(*, repository, tag, token, webhook_url):
     if notes["source"] == "none":
         print("::warning::No CHANGELOG.md section or commits found for this tag; falling back to the release body.")
     print("Posting verified release notes to Discord", flush=True)
+    attachments = release_attachments(tag)
+    if attachments:
+        print(f"Attaching {len(attachments)} before/after image(s)", flush=True)
     message = post_to_discord(webhook_url=webhook_url, content=format_message(
-        tag=tag, body=source.get("body") or "", url=public["html_url"], notes=notes))
+        tag=tag, body=source.get("body") or "", url=public["html_url"], notes=notes), attachments=attachments)
     try:
         latest = fetch_release(repository=repository, tag=tag, token=token)
         if latest["id"] != source["id"]:

@@ -507,3 +507,39 @@ class WorkflowContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseAttachmentTests(unittest.TestCase):
+    def git(self, root, *args):
+        import subprocess
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True)
+
+    def test_only_new_images_since_previous_release(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            discord = root / "changelog/discord"
+            discord.mkdir(parents=True)
+            self.git(root, "init", "-q")
+            (discord / "desktop-old.png").write_bytes(b"old")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "-qm", "old")
+            self.git(root, "tag", "desktop-v0.1.0")
+            (discord / "desktop-new.png").write_bytes(b"new")
+            (discord / "notes.txt").write_text("x")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "-qm", "new")
+            self.git(root, "tag", "desktop-v0.2.0")
+            self.assertEqual([p.name for p in D.release_attachments("desktop-v0.2.0", root=root)], ["desktop-new.png"])
+            self.assertEqual(D.release_attachments("desktop-v9.9.9", root=root), [])
+
+    def test_multipart_carries_payload_and_files(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'we"ird.png'
+            image.write_bytes(b"PNGDATA")
+            body, content_type = D.build_multipart({"content": "hi"}, [image])
+            self.assertIn("multipart/form-data", content_type)
+            self.assertIn(b'"content": "hi"', body)
+            self.assertIn(b'filename="we_ird.png"', body)
+            self.assertIn(b"PNGDATA", body)
