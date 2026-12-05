@@ -18,6 +18,12 @@ resolver = "2"
 edition = "2024"
 license = "MIT"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 # GPUI comes from Jcode's fork of gpui-fast, which adds retained-mode drawing to
 # upstream GPUI. Its `fast/` modules also carry what Desktop needs: the element
@@ -218,3 +224,6 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.arrayvec]
 opt-level = 2
+
+[lints]
+workspace = true

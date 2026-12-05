@@ -92,3 +92,6 @@ gpui.workspace = true
 # Same features as gpui's (`profiler`) dependency, so tests reuse the build's
 # hdrhistogram and therefore its GPUI.
 hdrhistogram = { version = "7.6", default-features = false }
+
+[lints]
+workspace = true

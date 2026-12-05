@@ -184,6 +184,15 @@ pub fn own_rusage_memory() -> Result<(u64, u64), i32> {
     Ok((usage.ri_resident_size, usage.ri_phys_footprint))
 }
 
+/// Cap glibc malloc arenas (`mallopt(M_ARENA_MAX, max)`). Returns whether
+/// glibc accepted the value.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn set_malloc_arena_max(max: i32) -> bool {
+    // SAFETY: mallopt takes two integers, touches no caller memory, and is
+    // thread-safe in glibc (it takes the arena locks itself).
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, max) == 1 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +241,12 @@ mod tests {
         set_thp_disabled(true).unwrap();
         assert!(thp_disabled().unwrap());
         set_thp_disabled(before).unwrap();
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn arena_max_is_accepted() {
+        assert!(set_malloc_arena_max(8));
     }
 
     #[test]

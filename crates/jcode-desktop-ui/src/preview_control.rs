@@ -90,9 +90,10 @@ mod unix {
             let dir = std::env::var_os("XDG_RUNTIME_DIR")
                 .map(|runtime| PathBuf::from(runtime).join("jcode-desktop-preview"))
                 .unwrap_or_else(|| {
-                    std::env::temp_dir().join(format!("jcode-desktop-preview-{}", unsafe {
-                        libc::geteuid()
-                    }))
+                    std::env::temp_dir().join(format!(
+                        "jcode-desktop-preview-{}",
+                        jcode_desktop_sys::geteuid()
+                    ))
                 });
             let mut builder = std::fs::DirBuilder::new();
             builder.mode(0o700);
