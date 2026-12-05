@@ -208,10 +208,154 @@ impl ImagePaintTrace {
 struct ImagePaintTraceGlobal(std::cell::RefCell<ImagePaintTrace>);
 impl Global for ImagePaintTraceGlobal {}
 
+/// GPUI never evicts loaded assets or atlas tiles on its own, so every image a
+/// long-lived window ever showed kept its decoded pixels and GPU texture
+/// (reported: 3.8 GB malloc plus 3.3 GB IOAccelerator after 28 hours).
+///
+/// Retained frames replay atlas tiles without calling the image source, so a
+/// tile may only be dropped once a full refresh has shown nothing paints it:
+/// a sweep first forces every window to re-render from scratch (`refreshing`
+/// bypasses retained reuse), and the next sweep evicts images that no fresh
+/// render asked for since. Hidden windows stay `refreshing` until they draw,
+/// so they can never replay an evicted tile either.
+const RESIDENCY_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const RESIDENCY_IDLE: std::time::Duration = std::time::Duration::from_secs(90);
+
+struct ResidentImage {
+    format: gpui::ImageFormat,
+    last_used: std::time::Instant,
+    decoded: Option<Arc<RenderImage>>,
+}
+
+#[derive(Default)]
+struct ImageResidency {
+    entries: std::collections::HashMap<u64, ResidentImage>,
+    /// When the probing refresh was requested, if one is outstanding.
+    probe: Option<std::time::Instant>,
+    sweeping: bool,
+}
+
+impl ImageResidency {
+    fn touch(&mut self, image: &Image, decoded: Option<Arc<RenderImage>>, now: std::time::Instant) {
+        let entry = self.entries.entry(image.id).or_insert(ResidentImage {
+            format: image.format,
+            last_used: now,
+            decoded: None,
+        });
+        entry.last_used = now;
+        if decoded.is_some() {
+            entry.decoded = decoded;
+        }
+    }
+
+    /// What one sweep should do: nothing, request a probing refresh, or evict.
+    fn sweep(&mut self, now: std::time::Instant) -> Sweep {
+        if let Some(probe) = self.probe.take() {
+            let stale: Vec<u64> = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.last_used < probe)
+                .map(|(id, _)| *id)
+                .collect();
+            let evicted = stale
+                .into_iter()
+                .filter_map(|id| self.entries.remove(&id).map(|entry| (id, entry)))
+                .collect::<Vec<_>>();
+            return Sweep::Evict(evicted);
+        }
+        let idle = self
+            .entries
+            .values()
+            .any(|entry| now.saturating_duration_since(entry.last_used) >= RESIDENCY_IDLE);
+        if idle {
+            self.probe = Some(now);
+            Sweep::Probe
+        } else {
+            Sweep::Idle
+        }
+    }
+}
+
+enum Sweep {
+    Idle,
+    Probe,
+    Evict(Vec<(u64, ResidentImage)>),
+}
+
+#[derive(Default)]
+struct ImageResidencyGlobal(std::cell::RefCell<ImageResidency>);
+impl Global for ImageResidencyGlobal {}
+
+fn sweep_residency(cx: &mut App) {
+    let action = cx
+        .global::<ImageResidencyGlobal>()
+        .0
+        .borrow_mut()
+        .sweep(std::time::Instant::now());
+    match action {
+        Sweep::Idle => {}
+        Sweep::Probe => cx.refresh_windows(),
+        Sweep::Evict(evicted) => {
+            if evicted.is_empty() {
+                return;
+            }
+            if cx.has_global::<ImagePaintTraceGlobal>() {
+                let mut trace = cx.global::<ImagePaintTraceGlobal>().0.borrow_mut();
+                trace
+                    .entries
+                    .retain(|entry| !evicted.iter().any(|(id, _)| *id == entry.key.1));
+            }
+            let count = evicted.len();
+            for (id, entry) in evicted {
+                // The asset cache keys `Image` by id alone.
+                let key = Arc::new(Image {
+                    format: entry.format,
+                    bytes: Vec::new(),
+                    id,
+                });
+                cx.remove_asset::<DesktopImageDecoder>(&key);
+                if let Some(decoded) = entry.decoded {
+                    cx.drop_image(decoded, None);
+                }
+            }
+            // Belt and braces: nothing may replay a frame built before the drop.
+            cx.refresh_windows();
+            eprintln!("desktop-image evicted count={count}");
+        }
+    }
+}
+
+fn track_residency(image: &Image, decoded: Option<Arc<RenderImage>>, cx: &mut App) {
+    if !cx.has_global::<ImageResidencyGlobal>() {
+        cx.set_global(ImageResidencyGlobal::default());
+    }
+    let start = {
+        let mut residency = cx.global::<ImageResidencyGlobal>().0.borrow_mut();
+        residency.touch(image, decoded, std::time::Instant::now());
+        !std::mem::replace(&mut residency.sweeping, true)
+    };
+    if start {
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(RESIDENCY_SWEEP_INTERVAL)
+                    .await;
+                cx.update(sweep_residency);
+            }
+        })
+        .detach();
+    }
+}
+
 /// Keep asynchronous decoding/caching, but never publish library-local IDs.
 pub fn source(image: Arc<Image>) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window, cx| {
         let result = window.use_asset::<DesktopImageDecoder>(&image, cx);
+        track_residency(
+            &image,
+            result.as_ref().and_then(|r| r.as_ref().ok()).cloned(),
+            cx,
+        );
         let state = match &result {
             None => ImagePaintState::Pending,
             Some(Ok(decoded)) => ImagePaintState::Ready(decoded.id.0),
@@ -240,6 +384,67 @@ pub fn source(image: Arc<Image>) -> ImageSource {
         }
         result
     }))
+}
+
+#[cfg(test)]
+mod residency_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn image(id: u64) -> Image {
+        Image {
+            format: gpui::ImageFormat::Png,
+            bytes: Vec::new(),
+            id,
+        }
+    }
+
+    #[test]
+    fn idle_images_are_evicted_only_after_a_probing_refresh_skips_them() {
+        let mut residency = ImageResidency::default();
+        let start = Instant::now();
+        residency.touch(&image(1), None, start);
+        residency.touch(&image(2), None, start);
+        assert!(matches!(
+            residency.sweep(start + Duration::from_secs(30)),
+            Sweep::Idle
+        ));
+        let probe = start + RESIDENCY_IDLE;
+        assert!(matches!(residency.sweep(probe), Sweep::Probe));
+        // The refreshed frame still paints image 2, so only image 1 goes.
+        residency.touch(&image(2), None, probe + Duration::from_millis(16));
+        let Sweep::Evict(evicted) = residency.sweep(probe + RESIDENCY_SWEEP_INTERVAL) else {
+            panic!("expected eviction");
+        };
+        assert_eq!(evicted.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1]);
+        assert_eq!(residency.entries.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    #[gpui::test]
+    async fn sweeping_unpainted_images_releases_decoded_assets(cx: &mut gpui::TestAppContext) {
+        let image = encoded(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../../assets/previews/image-preview.png").to_vec(),
+        );
+        cx.update(|cx| {
+            let _ = cx.fetch_asset::<DesktopImageDecoder>(&image);
+            track_residency(&image, None, cx);
+            assert!(cx.has_asset::<DesktopImageDecoder>(&image));
+            let mut residency = cx.global::<ImageResidencyGlobal>().0.borrow_mut();
+            residency.probe = Some(Instant::now() + Duration::from_secs(1));
+        });
+        cx.update(sweep_residency);
+        cx.update(|cx| {
+            assert!(!cx.has_asset::<DesktopImageDecoder>(&image));
+            assert!(
+                cx.global::<ImageResidencyGlobal>()
+                    .0
+                    .borrow()
+                    .entries
+                    .is_empty()
+            );
+        });
+    }
 }
 
 #[cfg(test)]
