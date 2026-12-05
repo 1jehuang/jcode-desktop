@@ -1,5 +1,11 @@
 ## What's new
 
+### Jcode Desktop 0.7.4
+
+#### Fixes
+
+- Fixed a memory leak in long-running windows. Images from transcripts, previews, applets, and PDFs stayed in memory and on the GPU forever, which could reach several gigabytes after a day. Images that have been off screen for a while are now released and reload when you scroll back to them.
+
 ### Jcode Desktop 0.7.3
 
 #### Fixes

@@ -39,7 +39,7 @@ gpui = { git = "https://github.com/1jehuang/gpui", rev = "2257af1a5628de64ff3ce3
 
 [package]
 name = "jcode-desktop"
-version = "0.7.3"
+version = "0.7.4"
 edition.workspace = true
 description = "Jcode Desktop: a spatial, niri-inspired canvas of Jcode sessions"
 license.workspace = true
