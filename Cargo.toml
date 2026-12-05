@@ -47,6 +47,7 @@ description = "Jcode Desktop: a spatial, niri-inspired canvas of Jcode sessions"
 license.workspace = true
 
 [dependencies]
+jcode-desktop-sys.workspace = true
 anyhow = "1"
 jcode-desktop-harness.workspace = true
 jcode-desktop-model.workspace = true

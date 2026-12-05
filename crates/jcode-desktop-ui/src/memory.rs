@@ -43,10 +43,7 @@ pub fn claim_trim_slot() -> bool {
 pub fn disable_transparent_huge_pages() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("JCODE_DESKTOP_THP").is_none_or(|value| value != "1") {
-        // SAFETY: PR_SET_THP_DISABLE only sets a per-process mm flag.
-        unsafe {
-            libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
-        }
+        let _ = jcode_desktop_sys::set_thp_disabled(true);
     }
 }
 
@@ -55,10 +52,7 @@ pub fn trim() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let before = heap_stats();
-        // SAFETY: malloc_trim is thread-safe and only releases free pages.
-        unsafe {
-            libc::malloc_trim(0);
-        }
+        jcode_desktop_sys::malloc_trim();
         // Every tenth trim (about five minutes) keeps a low-noise record
         // that separates live heap growth from allocator fragmentation.
         static TRIMS: AtomicU64 = AtomicU64::new(0);
@@ -72,8 +66,9 @@ pub fn trim() {
 /// and bytes in large direct mappings.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub fn heap_stats() -> String {
-    // SAFETY: mallinfo2 only reads allocator counters.
-    let info = unsafe { libc::mallinfo2() };
+    let Some(info) = jcode_desktop_sys::mallinfo2() else {
+        return "unavailable".into();
+    };
     let mib = |bytes: usize| bytes as f64 / 1_048_576.0;
     format!(
         "live={:.1} free={:.1} mmap={:.1} arena={:.1}",
@@ -103,8 +98,6 @@ mod tests {
             return;
         }
         disable_transparent_huge_pages();
-        // SAFETY: PR_GET_THP_DISABLE reads the per-process flag.
-        let flag = unsafe { libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) };
-        assert_eq!(flag, 1);
+        assert!(jcode_desktop_sys::thp_disabled().unwrap());
     }
 }

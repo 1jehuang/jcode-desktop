@@ -223,12 +223,10 @@ fn run_worker(
     while Instant::now() < deadline && child.try_wait().ok().flatten().is_none() {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The helper, private Xvfb, and WebKit children belong to this new group.
+    // Cleanup never targets the user's browser or desktop display.
     #[cfg(unix)]
-    unsafe {
-        // The helper, private Xvfb, and WebKit children belong to this new group.
-        // Cleanup never targets the user's browser or desktop display.
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
+    let _ = jcode_desktop_sys::kill_group(child.id() as i32, libc::SIGKILL);
     let _ = child.kill();
     let _ = child.wait();
     let _ = reader.join();

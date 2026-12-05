@@ -386,26 +386,12 @@ struct HelperGroup(Option<std::process::Child>);
 impl HelperGroup {
     fn exited(&self) -> std::io::Result<bool> {
         let child = self.0.as_ref().expect("owned helper");
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                child.id() as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
-        if result < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(unsafe { info.si_pid() } != 0)
+        jcode_desktop_sys::child_exited_nowait(child.id())
     }
 
     fn finish(&mut self) -> std::io::Result<std::process::ExitStatus> {
         let mut child = self.0.take().expect("owned helper");
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
-        }
+        let _ = jcode_desktop_sys::kill_group(child.id() as i32, libc::SIGKILL);
         child.wait()
     }
 }

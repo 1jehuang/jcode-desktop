@@ -63,14 +63,8 @@ fn rotate_if_needed(path: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn redirect_stderr(path: &Path) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
     let file = OpenOptions::new().create(true).append(true).open(path)?;
-    // SAFETY: both descriptors are valid here. dup2 keeps its own reference to
-    // the open file description, so `file` can be dropped after the call.
-    if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    jcode_desktop_sys::redirect_stderr_to(&file)
 }
 
 #[cfg(windows)]
@@ -167,10 +161,10 @@ fn spawn_cpu_monitor() {
     std::thread::Builder::new()
         .name("jcode-lag-monitor".into())
         .spawn(|| {
-            let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-            if ticks_per_second <= 0.0 {
+            let Some(ticks_per_second) = jcode_desktop_sys::clock_ticks_per_second() else {
                 return;
-            }
+            };
+            let ticks_per_second = ticks_per_second as f64;
             let mut previous = read_process_ticks();
             let mut high_windows = 0_u32;
             let mut memory = MemoryMonitor::default();
@@ -288,24 +282,7 @@ impl MemorySample {
 
     #[cfg(target_os = "macos")]
     fn read() -> Option<Self> {
-        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
-        // SAFETY: V2 selects exactly rusage_info_v2. libproc's historical
-        // pointer-to-void-pointer signature takes the struct buffer itself,
-        // not a pointer to a separately allocated pointer. Read it only on
-        // success. Querying our own PID needs no elevated privileges.
-        let result = unsafe {
-            libc::proc_pid_rusage(
-                libc::getpid(),
-                libc::RUSAGE_INFO_V2,
-                usage.as_mut_ptr().cast::<libc::rusage_info_t>(),
-            )
-        };
-        if result != 0 {
-            return Self::from_macos_usage(Err(result));
-        }
-        // SAFETY: the successful V2 call initialized the provided buffer.
-        let usage = unsafe { usage.assume_init() };
-        Self::from_macos_usage(Ok((usage.ri_resident_size, usage.ri_phys_footprint)))
+        Self::from_macos_usage(jcode_desktop_sys::own_rusage_memory())
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

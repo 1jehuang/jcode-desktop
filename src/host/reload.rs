@@ -449,12 +449,10 @@ fn staging_owner_pid(name: &str) -> Option<u32> {
 
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+    let Ok(pid) = i32::try_from(pid) else {
         return false;
     };
-    // Signal 0 performs only the existence and permission check.
-    let alive = unsafe { libc::kill(pid, 0) } == 0;
-    alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    jcode_desktop_sys::pid_exists(pid)
 }
 
 #[cfg(not(unix))]

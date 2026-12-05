@@ -103,7 +103,7 @@ mod unix {
             }
             let meta = std::fs::symlink_metadata(&dir)?;
             if !meta.is_dir()
-                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.uid() != jcode_desktop_sys::geteuid()
                 || meta.mode() & 0o077 != 0
             {
                 return Err(io::Error::other(
@@ -115,12 +115,12 @@ mod unix {
 
         #[cfg(target_os = "linux")]
         fn retire_same_process_endpoint(path: &std::path::Path) -> io::Result<()> {
-            use std::os::{fd::AsRawFd, unix::fs::FileTypeExt};
+            use std::os::unix::fs::FileTypeExt;
             let Ok(meta) = std::fs::symlink_metadata(path) else {
                 return Ok(());
             };
             if !meta.file_type().is_socket()
-                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.uid() != jcode_desktop_sys::geteuid()
                 || meta.mode() & 0o077 != 0
             {
                 return Err(io::Error::other(
@@ -128,20 +128,9 @@ mod unix {
                 ));
             }
             let stream = UnixStream::connect(path)?;
-            let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
-            let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-            let result = unsafe {
-                libc::getsockopt(
-                    stream.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_PEERCRED,
-                    (&mut peer as *mut libc::ucred).cast(),
-                    &mut length,
-                )
-            };
-            if result != 0
-                || peer.pid != std::process::id() as libc::pid_t
-                || peer.uid != unsafe { libc::geteuid() }
+            let peer = jcode_desktop_sys::peer_credentials(&stream);
+            if !matches!(peer, Ok((pid, uid))
+                if pid as u32 == std::process::id() && uid == jcode_desktop_sys::geteuid())
             {
                 return Err(io::Error::other(
                     "preview endpoint belongs to another process",

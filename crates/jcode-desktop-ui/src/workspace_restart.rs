@@ -217,7 +217,7 @@ impl Log {
 fn process_alive(pid: u32) -> bool {
     let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
         // Without procfs (macOS), fall back to signal 0.
-        return unsafe { libc::kill(pid as i32, 0) == 0 };
+        return jcode_desktop_sys::pid_exists(pid as i32);
     };
     // Field 3 follows the parenthesised command name. Zombies are dead.
     stat.rsplit_once(')')
@@ -331,14 +331,14 @@ fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
 #[cfg(unix)]
 fn stop_processes(pids: &[u32], log: &mut Log) {
     for pid in pids {
-        unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+        let _ = jcode_desktop_sys::kill(*pid as i32, libc::SIGTERM);
     }
     if !wait_until(Duration::from_secs(6), || {
         pids.iter().all(|pid| !process_alive(*pid))
     }) {
         for pid in pids.iter().filter(|pid| process_alive(**pid)) {
             log.line(format!("pid {pid} ignored SIGTERM; killing"));
-            unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+            let _ = jcode_desktop_sys::kill(*pid as i32, libc::SIGKILL);
         }
         wait_until(Duration::from_secs(3), || {
             pids.iter().all(|pid| !process_alive(*pid))
@@ -366,41 +366,12 @@ fn stop_processes(_: &[u32], _: &mut Log) {}
 
 #[cfg(windows)]
 mod windows_process {
-    type Handle = *mut std::ffi::c_void;
-    const PROCESS_TERMINATE: u32 = 0x0001;
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const STILL_ACTIVE: u32 = 259;
-
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
-        fn CloseHandle(handle: Handle) -> i32;
-        fn GetExitCodeProcess(handle: Handle, code: *mut u32) -> i32;
-        fn TerminateProcess(handle: Handle, code: u32) -> i32;
-    }
-
     pub fn alive(pid: u32) -> bool {
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let mut code = 0;
-            let ok = GetExitCodeProcess(handle, &mut code) != 0;
-            CloseHandle(handle);
-            ok && code == STILL_ACTIVE
-        }
+        jcode_desktop_sys::windows::is_process_running(pid)
     }
 
     pub fn terminate(pid: u32) -> bool {
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let ok = TerminateProcess(handle, 0) != 0;
-            CloseHandle(handle);
-            ok
-        }
+        jcode_desktop_sys::windows::terminate_process(pid, 0).is_ok()
     }
 }
 

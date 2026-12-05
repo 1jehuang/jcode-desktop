@@ -48,16 +48,7 @@ pub(crate) fn spawn_worker_with(
 /// Put a child in its own session so it survives this process exiting.
 pub(crate) fn detach(command: &mut Command) {
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: setsid is async-signal-safe and only affects the child.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-    }
+    jcode_desktop_sys::detach_on_spawn(command);
     #[cfg(not(unix))]
     let _ = command;
 }
