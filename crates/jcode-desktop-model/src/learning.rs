@@ -860,21 +860,24 @@ pub fn state_path() -> Option<std::path::PathBuf> {
 }
 
 pub fn load() -> Coach {
-    state_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|text| Coach::deserialize(&text))
-        .unwrap_or_default()
+    state_path().map(|path| load_from(&path)).unwrap_or_default()
 }
 
-#[cfg(test)]
-pub fn save(coach: &Coach) {
-    save_snapshot(coach.serialize());
+fn load_from(path: &std::path::Path) -> Coach {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|text| Coach::deserialize(&text))
+        .unwrap_or_default()
 }
 
 fn save_snapshot(snapshot: String) {
     let Some(path) = state_path() else {
         return;
     };
+    save_snapshot_to(&path, snapshot);
+}
+
+fn save_snapshot_to(path: &std::path::Path, snapshot: String) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1390,8 +1393,8 @@ mod tests {
     /// verified without needing a compositor.
     #[test]
     fn save_and_load_round_trip_through_the_real_filesystem() {
-        // state_path() reads XDG_STATE_HOME, so point it at a scratch dir.
-        // Tests share a process, so use a unique directory and restore the env.
+        // Exercise the real load/save code against a scratch path instead of
+        // mutating the process environment.
         let scratch = std::env::temp_dir().join(format!(
             "jcode-desktop-learning-test-{}-{:?}",
             std::process::id(),
@@ -1399,17 +1402,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).expect("create scratch dir");
-
-        // SAFETY: single-threaded within this test's scope; the variable is
-        // restored before returning.
-        let previous = std::env::var_os("XDG_STATE_HOME");
-        unsafe { std::env::set_var("XDG_STATE_HOME", &scratch) };
+        let path = scratch.join("jcode-desktop").join("learning");
 
         let outcome = std::panic::catch_unwind(|| {
             // Nothing saved yet: a fresh model, and no file on disk.
-            let path = state_path().expect("a state path");
             assert!(!path.exists(), "no state should exist yet");
-            assert_eq!(load().overall_mastery(1_000_000), 0.0);
+            assert_eq!(load_from(&path).overall_mastery(1_000_000), 0.0);
 
             // Record real activity, save it, and read it back.
             let now = 1_700_000_000;
@@ -1417,10 +1415,10 @@ mod tests {
             coach.used_shortcut("maximize", now);
             coach.used_slow_path("new_panel", now + 10);
             coach.used_shortcut("focus_left_right", now + 20);
-            save(&coach);
+            save_snapshot_to(&path, coach.serialize());
 
             assert!(path.exists(), "save should have written the state file");
-            let restored = load();
+            let restored = load_from(&path);
             for skill in SKILLS {
                 let before = coach.mastery(skill.id, now + 100);
                 let after = restored.mastery(skill.id, now + 100);
@@ -1435,15 +1433,9 @@ mod tests {
 
             // A corrupted file must not prevent startup.
             std::fs::write(&path, "this is not a model").expect("write garbage");
-            assert_eq!(load().overall_mastery(now), 0.0, "damaged state resets");
+            assert_eq!(load_from(&path).overall_mastery(now), 0.0, "damaged state resets");
         });
 
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var("XDG_STATE_HOME", value),
-                None => std::env::remove_var("XDG_STATE_HOME"),
-            }
-        }
         let _ = std::fs::remove_dir_all(&scratch);
         if let Err(payload) = outcome {
             std::panic::resume_unwind(payload);

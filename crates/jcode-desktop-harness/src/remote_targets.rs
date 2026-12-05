@@ -425,12 +425,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fifo_is_skipped_without_blocking() {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
         let home = tempfile::tempdir().unwrap();
         fs::create_dir_all(home.path().join(".ssh")).unwrap();
         let path = home.path().join(".ssh/config");
-        let path = CString::new(path.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        jcode_desktop_sys::mkfifo(&path, 0o600).unwrap();
         assert!(discover_hosts_at(home.path()).is_empty());
     }
 

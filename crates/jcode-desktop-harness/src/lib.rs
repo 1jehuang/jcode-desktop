@@ -3,6 +3,8 @@
 //! `jcode-desktop-ui` re-exports these modules at its crate root, so UI code
 //! keeps addressing them as `crate::harness`, `crate::platform`, and so on.
 
+#![deny(unsafe_code)]
+
 use std::sync::OnceLock;
 
 pub mod accounts;

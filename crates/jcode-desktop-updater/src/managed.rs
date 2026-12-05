@@ -8,12 +8,8 @@
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use std::{
-    ffi::CString,
     fs::{self, File},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, PermissionsExt, symlink},
-    },
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
@@ -47,7 +43,7 @@ fn secure_directory(path: &Path) -> Result<()> {
         "Managed directory must not be a symlink: {}",
         path.display()
     );
-    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let (uid, gid) = (jcode_desktop_sys::geteuid(), jcode_desktop_sys::getegid());
     let mode = metadata.mode();
     ensure!(
         metadata.uid() == uid && mode & 0o002 == 0 && (mode & 0o020 == 0 || metadata.gid() == gid),
@@ -182,21 +178,10 @@ impl Managed {
         secure_directory(&self.root)?;
         fs::set_permissions(staged, fs::Permissions::from_mode(0o755))?;
         let destination = self.root.join(version.to_string());
-        let source = CString::new(staged.as_os_str().as_bytes())?;
-        let target = CString::new(destination.as_os_str().as_bytes())?;
         // Unlike rename(), RENAME_NOREPLACE never overwrites an existing
         // version, even when another process creates it concurrently.
-        let result = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                source.as_ptr(),
-                libc::AT_FDCWD,
-                target.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error()).with_context(|| {
+        if let Err(error) = jcode_desktop_sys::rename_noreplace(staged, &destination) {
+            return Err(error).with_context(|| {
                 format!(
                     "Could not install {} without replacing existing files",
                     destination.display()

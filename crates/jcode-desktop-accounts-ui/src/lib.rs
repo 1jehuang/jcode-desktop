@@ -6,6 +6,8 @@
 //! (`crate::login_input`, `panel::login::{catalog, connection}`). Test a change
 //! here with `justrust test -p jcode-desktop-accounts-ui`.
 
+#![deny(unsafe_code)]
+
 pub mod catalog;
 pub mod connection;
 pub mod login_input;

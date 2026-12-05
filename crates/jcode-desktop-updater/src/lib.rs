@@ -13,6 +13,8 @@
 //! - System (Linux .deb or root-owned directory): the first update adopts a
 //!   managed per-user install, and launches of the system copy redirect to it
 //!   while it is newer. A later system package upgrade that is newer wins.
+
+#![deny(unsafe_code)]
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 use std::{

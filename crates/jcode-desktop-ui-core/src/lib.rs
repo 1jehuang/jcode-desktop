@@ -6,6 +6,8 @@
 //! `crate::theme`, `crate::config`, and so on. Test a change here with
 //! `justrust test -p jcode-desktop-ui-core`.
 
+#![deny(unsafe_code)]
+
 // `test-support` stubs out config persistence and test-only paths for
 // downstream UI tests. This crate's own tests still exercise the real code,
 // so the writers and fixed-mode items are only unused in that one build.

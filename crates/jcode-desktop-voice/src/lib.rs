@@ -7,6 +7,8 @@
 //! paths (`crate::global_voice_*`, `panel::voice::tag`). Test a change here
 //! with `justrust test -p jcode-desktop-voice`.
 
+#![deny(unsafe_code)]
+
 pub mod chrome;
 #[cfg(target_os = "linux")]
 pub mod global_voice_input;

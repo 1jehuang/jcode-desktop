@@ -4,6 +4,8 @@
 //! registry exhaustive makes animation coverage reviewable and testable instead
 //! of relying on scattered durations in render code.
 
+#![deny(unsafe_code)]
+
 use std::time::{Duration, Instant};
 
 pub const STANDARD_DURATION: Duration = Duration::from_millis(150);

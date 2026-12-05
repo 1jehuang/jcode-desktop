@@ -12,6 +12,7 @@ description = "Jcode Desktop's voice leaves: global Copilot-key listener, OS voi
 path = "src/lib.rs"
 
 [dependencies]
+jcode-desktop-sys.workspace = true
 gpui.workspace = true
 jcode-desktop-ui-core.workspace = true
 anyhow = "1"

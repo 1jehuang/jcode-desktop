@@ -12,6 +12,7 @@ description = "Jcode Desktop's self-updater for Linux, FreeBSD and Windows packa
 path = "src/lib.rs"
 
 [dependencies]
+jcode-desktop-sys.workspace = true
 anyhow = "1"
 flate2 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
@@ -22,5 +23,3 @@ tar = "0.4"
 tempfile = "3"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

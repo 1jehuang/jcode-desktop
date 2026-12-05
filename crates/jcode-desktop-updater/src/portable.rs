@@ -142,11 +142,7 @@ impl Portable {
 
 #[cfg(unix)]
 fn writable(dir: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
-        return false;
-    };
-    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+    jcode_desktop_sys::access_writable(dir)
 }
 
 #[cfg(not(unix))]

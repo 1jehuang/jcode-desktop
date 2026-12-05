@@ -469,9 +469,7 @@ impl Drop for ConfigProbe {
     fn drop(&mut self) {
         if let Some(child) = &mut self.0 {
             // The group belongs to our child, including a hung Match exec.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
+            let _ = jcode_desktop_sys::kill_group(child.id() as i32, libc::SIGKILL);
             let _ = child.wait();
         }
     }
