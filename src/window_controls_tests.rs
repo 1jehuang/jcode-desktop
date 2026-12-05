@@ -26,7 +26,9 @@ unsafe extern "C-unwind" fn activate(
     len: usize,
     _: u32,
 ) -> i32 {
+    // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
     let window = unsafe { &mut *window.cast::<Window>() };
+    // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
     let cx = unsafe { &mut *app.cast::<App>() };
     if cx.global::<Failures>().activate {
         return ACTIVATE_FAILED;
@@ -34,6 +36,7 @@ unsafe extern "C-unwind" fn activate(
     let draft = if len == 0 {
         "unsent draft".into()
     } else {
+        // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
         String::from_utf8(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec()).unwrap()
     };
     window.replace_root(cx, |_, _| DraftRoot(draft));
@@ -45,7 +48,9 @@ unsafe extern "C-unwind" fn snapshot(
     app: *mut c_void,
     host: *const HostApi,
 ) -> i32 {
+    // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
     let window = unsafe { &mut *window.cast::<Window>() };
+    // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
     let cx = unsafe { &mut *app.cast::<App>() };
     if cx.global::<Failures>().snapshot {
         return ACTIVATE_FAILED;
@@ -53,6 +58,7 @@ unsafe extern "C-unwind" fn snapshot(
     let Some(Some(root)) = window.root::<DraftRoot>() else {
         return ACTIVATE_FAILED;
     };
+    // SAFETY: the host passes a pointer to its HostApi table that stays valid for this call, as required by the plugin ABI.
     let host = unsafe { HostHandle::new(host) }.unwrap();
     if host.store_snapshot(root.read(cx).0.as_bytes(), 1) {
         ACTIVATE_OK

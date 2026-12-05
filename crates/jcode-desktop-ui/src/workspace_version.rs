@@ -420,6 +420,7 @@ mod tests {
         updates::set_release_status(ReleaseStatus::Newer {
             version: "1.1.0".into(),
         });
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe {
             updates::jcode_update_register_actions(check, check);
         }
@@ -451,6 +452,7 @@ mod tests {
         updates::set_release_status(ReleaseStatus::Current {
             latest: "1.0.0".into(),
         });
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe {
             updates::jcode_update_register_actions(check, check);
         }

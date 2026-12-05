@@ -584,11 +584,13 @@ mod tests {
         snapshot_len: usize,
         snapshot_schema: u32,
     ) -> i32 {
-        // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
-        if snapshot_schema != STATE_SCHEMA_VERSION
-            || snapshot_len != b"workspace".len()
-            || unsafe { std::slice::from_raw_parts(snapshot, snapshot_len) } != b"workspace"
-        {
+        if snapshot_schema != STATE_SCHEMA_VERSION || snapshot_len != b"workspace".len() {
+            return ACTIVATE_FAILED;
+        }
+        // SAFETY: the host passes a readable snapshot buffer of `snapshot_len`
+        // bytes that stays alive for this call.
+        let bytes = unsafe { std::slice::from_raw_parts(snapshot, snapshot_len) };
+        if bytes != b"workspace" {
             return ACTIVATE_FAILED;
         }
         // SAFETY: forwards the caller's pointers unchanged, so the same callback contract holds.
@@ -820,6 +822,7 @@ mod tests {
                 calls.get()
             });
             if call == 3 {
+                // SAFETY: forwards the caller's pointers unchanged, so the same callback contract holds.
                 return unsafe {
                     failed_after_replacing_root(window, app, host, snapshot, len, schema)
                 };

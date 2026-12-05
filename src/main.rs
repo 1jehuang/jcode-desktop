@@ -75,16 +75,7 @@ fn rebuild_ui(force: bool) -> anyhow::Result<()> {
     // this very process's UI thread, so the app visibly lagged while its own
     // reload compiled. Children inherit the lowered priority.
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: setpriority is async-signal-safe and touches only the child.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-                Ok(())
-            });
-        }
-    }
+    jcode_desktop_sys::nice_on_spawn(&mut command, 10);
     // GPUI crosses the plugin ABI as concrete Rust types. A release host must
     // therefore load a release plugin, since debug-only fields and assertions
     // can change their in-memory layout and behavior. Loading a debug cdylib
@@ -179,16 +170,7 @@ fn spawn_host_restart_worker() -> anyhow::Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: setsid is async-signal-safe and only affects the child.
-        unsafe {
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-    }
+    jcode_desktop_sys::detach_on_spawn(&mut command);
     command.spawn()?;
     Ok(())
 }
@@ -614,11 +596,7 @@ fn launch_quit_mode(mode: LaunchMode, screenshot: bool, lifecycle: bool) -> gpui
 fn configure_system_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if env::var_os("MALLOC_ARENA_MAX").is_none() {
-        // SAFETY: mallopt only adjusts allocator parameters and runs before
-        // any other thread exists.
-        unsafe {
-            libc::mallopt(libc::M_ARENA_MAX, 4);
-        }
+        jcode_desktop_sys::set_malloc_arena_max(4);
     }
 }
 

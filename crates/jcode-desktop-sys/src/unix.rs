@@ -11,7 +11,11 @@ fn c_path(path: &Path) -> io::Result<CString> {
 }
 
 fn check(rc: libc::c_int) -> io::Result<()> {
-    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Effective group id of this process.
@@ -107,7 +111,11 @@ pub fn child_exited_nowait(pid: u32) -> io::Result<bool> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn peer_credentials(socket: impl std::os::fd::AsFd) -> io::Result<(i32, u32)> {
     use std::os::fd::AsRawFd;
-    let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut peer = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `peer` and `length` are valid and writable, and `length` holds
     // exactly the size of `peer`.
@@ -129,7 +137,15 @@ pub fn peer_credentials(socket: impl std::os::fd::AsFd) -> io::Result<(i32, u32)
 pub fn set_thp_disabled(disabled: bool) -> io::Result<()> {
     // SAFETY: PR_SET_THP_DISABLE takes integer arguments and only sets a
     // per-process mm flag.
-    let rc = unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, libc::c_ulong::from(disabled), 0, 0, 0) };
+    let rc = unsafe {
+        libc::prctl(
+            libc::PR_SET_THP_DISABLE,
+            libc::c_ulong::from(disabled),
+            0,
+            0,
+            0,
+        )
+    };
     check(rc)
 }
 
@@ -138,7 +154,11 @@ pub fn set_thp_disabled(disabled: bool) -> io::Result<()> {
 pub fn thp_disabled() -> io::Result<bool> {
     // SAFETY: PR_GET_THP_DISABLE takes no pointers and only reads a flag.
     let rc = unsafe { libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) };
-    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(rc == 1) }
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc == 1)
+    }
 }
 
 /// Point this process's stderr (fd 2) at `file`. The file may be dropped
@@ -182,15 +202,6 @@ pub fn own_rusage_memory() -> Result<(u64, u64), i32> {
     // SAFETY: the successful V2 call initialised the provided buffer.
     let usage = unsafe { usage.assume_init() };
     Ok((usage.ri_resident_size, usage.ri_phys_footprint))
-}
-
-/// Cap glibc malloc arenas (`mallopt(M_ARENA_MAX, max)`). Returns whether
-/// glibc accepted the value.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn set_malloc_arena_max(max: i32) -> bool {
-    // SAFETY: mallopt takes two integers, touches no caller memory, and is
-    // thread-safe in glibc (it takes the arena locks itself).
-    unsafe { libc::mallopt(libc::M_ARENA_MAX, max) == 1 }
 }
 
 #[cfg(test)]
@@ -243,12 +254,6 @@ mod tests {
         set_thp_disabled(before).unwrap();
     }
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[test]
-    fn arena_max_is_accepted() {
-        assert!(set_malloc_arena_max(8));
-    }
-
     #[test]
     fn clock_ticks_are_positive() {
         assert!(clock_ticks_per_second().unwrap() > 0);
@@ -271,7 +276,10 @@ mod tests {
         use std::os::unix::fs::FileTypeExt;
         assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
         assert!(mkfifo(&fifo, 0o600).is_err());
-        assert_eq!(getegid(), std::fs::metadata(dir.path()).map(|_| getegid()).unwrap());
+        assert_eq!(
+            getegid(),
+            std::fs::metadata(dir.path()).map(|_| getegid()).unwrap()
+        );
     }
 
     #[cfg(target_os = "linux")]

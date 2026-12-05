@@ -9,3 +9,6 @@ path = "src/lib.rs"
 
 [dependencies]
 gpui.workspace = true
+
+[lints]
+workspace = true

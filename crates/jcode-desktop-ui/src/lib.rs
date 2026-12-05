@@ -273,6 +273,7 @@ unsafe extern "C-unwind" fn activate(
     if snapshot_schema != 0 && snapshot_schema != STATE_SCHEMA_VERSION {
         return ACTIVATE_STATE_INCOMPATIBLE;
     }
+    // SAFETY: the host passes a pointer to its HostApi table that stays valid for this call, as required by the plugin ABI.
     let Some(host) = (unsafe { HostHandle::new(host) }) else {
         return ACTIVATE_FAILED;
     };
@@ -281,17 +282,21 @@ unsafe extern "C-unwind" fn activate(
     // arena instead of the App arena reclaimed after the complete frame.
     // The versioned API is checked before this point, and the host retains all
     // generations so allocation destructors and these accessors stay callable.
+    // SAFETY: the caller upholds ElementArenaContext::install requirements (same GPUI build, UI thread), as documented on this function.
     unsafe { host.install_element_arena_context() };
     init_harness();
     let snapshot = if snapshot_len == 0 {
         // A `/restart-all` relaunch names its own saved window state.
         let restart = {
+            // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
             let window = unsafe { &*window.cast::<Window>() };
+            // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
             let app = unsafe { &*app.cast::<App>() };
             workspace::restart::take_restore_state(window, app)
         };
         restart.or_else(workspace::recovery::load)
     } else {
+        // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
         let bytes = unsafe { std::slice::from_raw_parts(snapshot, snapshot_len) };
         match workspace::WorkspaceSnapshot::decode(bytes) {
             Ok(snapshot) => Some(snapshot),
@@ -303,7 +308,9 @@ unsafe extern "C-unwind" fn activate(
     };
 
     let activated = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
         let window = unsafe { &mut *window.cast::<Window>() };
+        // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
         let app = unsafe { &mut *app.cast::<App>() };
         // App globals survive hot reload. Reapply the saved sound preference so
         // a persisted mute cannot be overridden by the previous UI generation.
@@ -368,11 +375,14 @@ unsafe extern "C-unwind" fn snapshot(
     if window.is_null() || app.is_null() || host.is_null() {
         return ACTIVATE_FAILED;
     }
+    // SAFETY: the host passes a pointer to its HostApi table that stays valid for this call, as required by the plugin ABI.
     let Some(host) = (unsafe { HostHandle::new(host) }) else {
         return ACTIVATE_FAILED;
     };
     let captured = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
         let window = unsafe { &mut *window.cast::<Window>() };
+        // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
         let app = unsafe { &mut *app.cast::<App>() };
         let Some(Some(workspace)) = window.root::<Workspace>() else {
             return false;

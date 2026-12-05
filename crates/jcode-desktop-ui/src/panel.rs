@@ -9463,6 +9463,7 @@ mod tests {
                     message: "Update failed: checksum mismatch.".into(),
                 });
             }
+            // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
             unsafe { crate::updates::jcode_update_register_actions(current, current) };
             vcx.simulate_input("/update");
             vcx.simulate_keystrokes("enter");
@@ -9471,6 +9472,7 @@ mod tests {
                 assert!(matches!(panel.items.last(), Some(Item::Assistant(message))
                     if message == "Jcode Desktop is already current."));
             });
+            // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
             unsafe { crate::updates::jcode_update_register_actions(failed, failed) };
             vcx.simulate_input("/update");
             vcx.simulate_keystrokes("enter");

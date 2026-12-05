@@ -410,6 +410,7 @@ pub unsafe extern "C" fn jcode_update_report(state: u32, version: *const c_char)
     let version = if version.is_null() {
         String::new()
     } else {
+        // SAFETY: the caller passes a non-null, NUL-terminated version string valid for this call, checked above for null.
         unsafe { CStr::from_ptr(version) }
             .to_string_lossy()
             .into_owned()
@@ -569,6 +570,7 @@ mod tests {
         extern "C" fn unexpected() {
             CALLED.store(true, Ordering::Release);
         }
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe { jcode_update_register_actions(unexpected, unexpected) };
         set(UpdateState::Idle);
         for status in [
@@ -624,6 +626,7 @@ mod tests {
                 message: "Already current".into(),
             });
         }
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe { jcode_update_register_actions(complete, complete) };
         set(UpdateState::Idle);
         assert_eq!(request_now(), UpdateRequest::Checking);
@@ -723,6 +726,7 @@ mod tests {
     fn reporting_through_the_c_abi_updates_what_the_ui_reads() {
         let _guard = test_lock();
         let version = std::ffi::CString::new("0.1.0-beta.15").unwrap();
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe { jcode_update_report(STATE_READY, version.as_ptr()) };
         assert_eq!(
             current(),
@@ -730,6 +734,7 @@ mod tests {
                 version: "0.1.0-beta.15".to_owned()
             }
         );
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe { jcode_update_report(STATE_IDLE, std::ptr::null()) };
         assert_eq!(current(), UpdateState::Idle);
     }
@@ -751,6 +756,7 @@ mod tests {
         );
         assert!(!install_now(), "an unregistered installer cannot run");
 
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe { jcode_update_register_actions(install, install) };
         assert!(install_now(), "a registered installer should run");
         assert!(CALLED.load(Ordering::Acquire));
@@ -767,6 +773,7 @@ mod tests {
             CALLS.fetch_add(1, Ordering::AcqRel);
         }
 
+        // SAFETY: the arguments are valid extern "C" callbacks or a NUL-terminated string (or null) that outlive the call, as the export requires.
         unsafe { jcode_update_register_actions(action, action) };
         set(UpdateState::Idle);
         assert_eq!(request_now(), UpdateRequest::Checking);

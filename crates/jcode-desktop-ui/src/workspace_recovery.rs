@@ -52,8 +52,10 @@ fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // EPERM is also a live process. Be conservative if process inspection fails.
-        (unsafe { libc::kill(pid as i32, 0) == 0 })
-            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        match jcode_desktop_sys::kill(pid as i32, 0) {
+            Ok(()) => true,
+            Err(error) => error.raw_os_error() != Some(libc::ESRCH),
+        }
     }
     #[cfg(not(unix))]
     {

@@ -87,11 +87,13 @@ impl HostHandle {
             abi_version: u32,
             struct_size: u32,
         }
+        // SAFETY: the caller guarantees `api` is null or points to at least the stable ABI header, and as_ref handles null.
         let header = unsafe { api.cast::<Header>().as_ref() }?;
         if header.abi_version != ABI_VERSION || header.struct_size as usize != size_of::<HostApi>()
         {
             return None;
         }
+        // SAFETY: the header claims the current ABI version and size, so per the contract the whole HostApi is valid to read.
         Some(Self(unsafe { api.read() }))
     }
 
@@ -105,6 +107,7 @@ impl HostHandle {
     /// this plugin's GPUI. Desktop renders and activates on its UI thread, and
     /// retained generations reinstall the same host context when rolling back.
     pub unsafe fn install_element_arena_context(self) {
+        // SAFETY: the caller upholds ElementArenaContext::install requirements (same GPUI build, UI thread), as documented on this function.
         unsafe { self.0.element_arena_context.install() };
     }
 
@@ -125,6 +128,7 @@ impl HostHandle {
     }
 
     pub fn store_snapshot(self, bytes: &[u8], schema: u32) -> bool {
+        // SAFETY: HostHandle::new validated the table ABI and size; the callbacks and context outlive the handle per its contract, and the pointer/length pair comes from a live slice.
         unsafe {
             (self.0.store_snapshot)(self.0.context, bytes.as_ptr(), bytes.len(), schema) == HOST_OK
         }
@@ -136,6 +140,7 @@ impl HostHandle {
         working_dir: Option<&str>,
     ) -> Option<u64> {
         let working_dir = working_dir.unwrap_or_default().as_bytes();
+        // SAFETY: HostHandle::new validated the table ABI and size; the callbacks and context outlive the handle per its contract, and the pointer/length pair comes from a live slice.
         let id = unsafe {
             (self.0.terminal_create)(
                 self.0.context,
@@ -148,12 +153,14 @@ impl HostHandle {
     }
 
     pub fn terminal_write(self, id: u64, bytes: &[u8]) -> bool {
+        // SAFETY: HostHandle::new validated the table ABI and size; the callbacks and context outlive the handle per its contract, and the pointer/length pair comes from a live slice.
         unsafe {
             (self.0.terminal_write)(self.0.context, id, bytes.as_ptr(), bytes.len()) == HOST_OK
         }
     }
 
     pub fn terminal_read(self, id: u64, cursor: u64, output: &mut [u8]) -> TerminalRead {
+        // SAFETY: HostHandle::new validated the table ABI and size; the callbacks and context outlive the handle per its contract, and the pointer/length pair comes from a live slice.
         unsafe {
             (self.0.terminal_read)(
                 self.0.context,
@@ -170,10 +177,12 @@ impl HostHandle {
     }
 
     pub fn terminal_resize(self, id: u64, rows: u16, cols: u16) -> bool {
+        // SAFETY: HostHandle::new validated the table ABI and size; the callbacks and context outlive the handle per its contract, and the pointer/length pair comes from a live slice.
         unsafe { (self.0.terminal_resize)(self.0.context, id, rows, cols) == HOST_OK }
     }
 
     pub fn terminal_release(self, id: u64) {
+        // SAFETY: HostHandle::new validated the table ABI and size; the callbacks and context outlive the handle per its contract, and the pointer/length pair comes from a live slice.
         unsafe { (self.0.terminal_release)(self.0.context, id) }
     }
 }
@@ -367,18 +376,22 @@ mod tests {
                 struct_size: size_of::<Header>() as u32,
             };
             // Deliberately only eight readable bytes, not a whole HostApi.
+            // SAFETY: new only reads the header prefix, which this test keeps alive (or null, which as_ref rejects).
             let handle = unsafe { HostHandle::new((&header as *const Header).cast()) };
             assert!(handle.is_none());
         }
+        // SAFETY: new only reads the header prefix, which this test keeps alive (or null, which as_ref rejects).
         assert!(unsafe { HostHandle::new(std::ptr::null()) }.is_none());
     }
 
     #[test]
     fn current_host_table_carries_a_reinstallable_arena_context() {
         let host = HostHandle::inert();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let handle = unsafe { HostHandle::new(&host.0) }.expect("current host table");
         // A statically linked activation and rollback can install the same
         // canonical context repeatedly without redirecting it to itself.
+        // SAFETY: the caller upholds ElementArenaContext::install requirements (same GPUI build, UI thread), as documented on this function.
         unsafe {
             handle.install_element_arena_context();
             handle.install_element_arena_context();

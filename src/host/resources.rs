@@ -67,6 +67,7 @@ impl HostState {
 }
 
 fn state<'a>(context: *mut c_void) -> Option<&'a HostState> {
+    // SAFETY: the context is the HostState pointer this host installed in its HostApi, which outlives every callback.
     unsafe { context.cast::<HostState>().as_ref() }
 }
 
@@ -85,6 +86,7 @@ unsafe extern "C-unwind" fn store_snapshot(
     let bytes = if len == 0 {
         Vec::new()
     } else {
+        // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
         unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
     };
     *state.snapshot.lock().expect("snapshot lock poisoned") = Some((schema, bytes));
@@ -105,6 +107,7 @@ unsafe extern "C-unwind" fn terminal_create(
     } else if working_dir.is_null() {
         return 0;
     } else {
+        // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
         std::str::from_utf8(unsafe { std::slice::from_raw_parts(working_dir, working_dir_len) })
             .ok()
             .map(str::to_owned)
@@ -219,6 +222,7 @@ unsafe extern "C-unwind" fn terminal_write(
     let bytes = if len == 0 {
         &[]
     } else {
+        // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     let writer = {
@@ -299,6 +303,7 @@ unsafe extern "C-unwind" fn terminal_read(
         .min(output.bytes.len());
     let copied = capacity.min(output.bytes.len() - relative);
     if copied != 0 {
+        // SAFETY: the caller provides `destination` writable for `capacity` bytes, `copied <= capacity`, and the source is a distinct Rust-owned buffer.
         unsafe {
             std::ptr::copy_nonoverlapping(output.bytes[relative..].as_ptr(), destination, copied)
         };
@@ -348,6 +353,7 @@ mod tests {
     fn terminal_engine_reply_probe_does_not_create_a_resource() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         assert!(host.terminal_engine_replies());
         assert!(state.terminals.lock().unwrap().resources.is_empty());
@@ -394,6 +400,7 @@ mod tests {
     fn terminal_queries_are_forwarded_without_host_replies() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         // In noncanonical mode dd times out if the host correctly leaves query
         // handling to the UI. An unsolicited host reply appears in the output.
@@ -411,6 +418,7 @@ mod tests {
     fn terminal_eof_waits_for_descendants_and_buffered_tail() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         let id = scripted_terminal(
             &state,
@@ -426,6 +434,7 @@ mod tests {
     fn terminal_closed_is_reported_only_after_retained_tail_is_delivered() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         let id = scripted_terminal(&state, "printf buffered-tail");
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -456,6 +465,7 @@ mod tests {
     fn snapshot_is_copied_into_host_storage() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         let mut source = b"workspace".to_vec();
         assert!(host.store_snapshot(&source, 7));
@@ -467,6 +477,7 @@ mod tests {
     fn terminal_resource_survives_generation_handoff() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         let id = host.terminal_create(None, None).expect("create PTY");
         let same = host.terminal_create(Some(id), None).expect("reattach PTY");
@@ -498,6 +509,7 @@ mod tests {
     fn terminal_resizes_and_reports_shell_exit() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         let id = host.terminal_create(None, None).expect("create PTY");
 
@@ -535,12 +547,13 @@ mod tests {
     fn zero_length_null_write_is_safe() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the context is this test's live host state, and null pointers are passed only with zero lengths.
         let id = unsafe { (api.terminal_create)(api.context, 0, std::ptr::null(), 0) };
         assert_ne!(id, 0);
-        assert_eq!(
-            unsafe { (api.terminal_write)(api.context, id, std::ptr::null(), 0) },
-            HOST_OK
-        );
+        // SAFETY: the context is this test's live host state, and null pointers are passed only with zero lengths.
+        let written = unsafe { (api.terminal_write)(api.context, id, std::ptr::null(), 0) };
+        assert_eq!(written, HOST_OK);
+        // SAFETY: the context is this test's live host state, and null pointers are passed only with zero lengths.
         unsafe { (api.terminal_release)(api.context, id) };
     }
 
@@ -548,6 +561,7 @@ mod tests {
     fn terminal_startup_has_no_visible_error() {
         let state = HostState::default();
         let api = state.api();
+        // SAFETY: the table is a live, fully initialised HostApi of the current ABI whose context outlives the handle in this test.
         let host = unsafe { HostHandle::new(&api) }.unwrap();
         let id = host.terminal_create(None, None).expect("create PTY");
         let deadline = Instant::now() + Duration::from_secs(2);
