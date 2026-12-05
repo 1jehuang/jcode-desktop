@@ -1,0 +1,23 @@
+{
+  "total": 138,
+  "tracked_files": {
+    "crates/jcode-desktop-api/src/lib.rs": 32,
+    "crates/jcode-desktop-ui/src/lib.rs": 14,
+    "crates/jcode-desktop-ui/src/panel.rs": 2,
+    "crates/jcode-desktop-ui/src/panel_tool_streaming.rs": 1,
+    "crates/jcode-desktop-ui/src/preview_control.rs": 1,
+    "crates/jcode-desktop-ui/src/updates.rs": 12,
+    "crates/jcode-desktop-ui/src/workspace_cloud_alpha.rs": 1,
+    "crates/jcode-desktop-ui/src/workspace_version.rs": 2,
+    "crates/jcode-desktop-voice/src/global_voice_input.rs": 2,
+    "src/diagnostics.rs": 1,
+    "src/host/instance.rs": 8,
+    "src/host/reload.rs": 21,
+    "src/host/resources.rs": 22,
+    "src/host/startup_policy.rs": 1,
+    "src/main.rs": 2,
+    "src/window_controls_tests.rs": 8,
+    "src/window_lifecycle_tests.rs": 8
+  },
+  "version": 1
+}
