@@ -267,6 +267,7 @@ fn asset_cache_sniffs_bytes_and_rejects_mislabeled_images() {
         std::sync::Arc::ptr_eq(&first, &second),
         "decoded once by content"
     );
+    assert!(cache.image("image/jpeg", &data).is_none());
     let mut fresh = AssetCache::default();
     assert!(
         fresh.image("image/jpeg", &data).is_none(),
@@ -398,4 +399,22 @@ fn session_placements_and_silent_removal() {
         host.drain_outbox().is_empty(),
         "no Closed echo to the provider"
     );
+}
+
+#[test]
+fn asset_cache_releases_superseded_payloads_under_churn() {
+    use base64::Engine;
+    let mut cache = AssetCache::default();
+    for (count, size) in [(ASSET_CACHE_ENTRIES + 1, 32), (10, 1024 * 1024)] {
+        let mut first = None;
+        for n in 0..count {
+            let svg = format!("<svg><!--{n:0size$}--></svg>");
+            let data = base64::engine::general_purpose::STANDARD.encode(svg);
+            let image = cache.image("image/svg+xml", &data).unwrap();
+            first.get_or_insert_with(|| std::sync::Arc::downgrade(&image));
+        }
+        assert!(first.unwrap().upgrade().is_none());
+        assert!(cache.bytes <= ASSET_CACHE_BYTES);
+        assert!(cache.entries.len() <= ASSET_CACHE_ENTRIES);
+    }
 }

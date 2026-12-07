@@ -691,11 +691,15 @@ impl AppletHost {
     }
 }
 
-/// Decoded image assets, shared by all instances and keyed by content hash so
-/// identical bytes decode once and patches never re-decode unchanged images.
+// The runtime outlives individual applets and document patches. Keep recent
+// encoded payloads reusable, but don't pin every image a panel ever displayed.
+const ASSET_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const ASSET_CACHE_ENTRIES: usize = 128;
+
 #[derive(Default)]
 pub(crate) struct AssetCache {
-    by_hash: HashMap<[u8; 32], std::sync::Arc<gpui::Image>>,
+    entries: std::collections::VecDeque<([u8; 32], std::sync::Arc<gpui::Image>)>,
+    bytes: usize,
 }
 
 impl AssetCache {
@@ -703,19 +707,36 @@ impl AssetCache {
         use base64::Engine;
         use sha2::Digest;
         let hash: [u8; 32] = sha2::Sha256::digest(base64_data.as_bytes()).into();
-        if let Some(image) = self.by_hash.get(&hash) {
-            return Some(image.clone());
+        if let Some(index) = self.entries.iter().position(|(key, _)| key == &hash) {
+            if mime_of(self.entries[index].1.format) != mime {
+                return None;
+            }
+            let entry = self.entries.remove(index)?;
+            let image = entry.1.clone();
+            self.entries.push_back(entry);
+            return Some(image);
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(base64_data.trim())
             .ok()?;
         let format = sniff(&bytes)?;
-        // The declared type must match the bytes: never trust the label.
         if mime_of(format) != mime {
             return None;
         }
         let image = crate::image_cache::encoded(format, bytes);
-        self.by_hash.insert(hash, image.clone());
+        let cost = image.bytes.capacity();
+        if cost <= ASSET_CACHE_BYTES {
+            while self.entries.len() >= ASSET_CACHE_ENTRIES || self.bytes > ASSET_CACHE_BYTES - cost
+            {
+                let (_, old) = self
+                    .entries
+                    .pop_front()
+                    .expect("over-budget cache is nonempty");
+                self.bytes -= old.bytes.capacity();
+            }
+            self.bytes += cost;
+            self.entries.push_back((hash, image.clone()));
+        }
         Some(image)
     }
 
