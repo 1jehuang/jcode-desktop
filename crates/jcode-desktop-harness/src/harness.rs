@@ -84,6 +84,8 @@ const SIDEBAR_METADATA_WINDOW: usize = 64 * 1024;
 pub enum Update {
     /// Connection lifecycle status line, shown until connected.
     Status(String),
+    /// The local startup draft is still pending, not terminally failed.
+    StartupRetry(String),
     /// Remote status persists independently of local runtime startup.
     RemoteStatus {
         host: String,
@@ -636,7 +638,7 @@ fn connect(client_name: &str) -> jcode_sdk::Result<JcodeClient> {
             ..Default::default()
         })
     };
-    match attempt() {
+    let result = match attempt() {
         Err(error) if error.kind == jcode_sdk::ErrorKind::ConnectFailed => {
             // The runtime was started once at bridge startup. If the harness
             // API bridge later dies (a self-dev restart interrupted halfway,
@@ -651,20 +653,39 @@ fn connect(client_name: &str) -> jcode_sdk::Result<JcodeClient> {
             attempt()
         }
         other => other,
+    };
+    if result.is_ok() {
+        *MISSING_DAEMON.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
+    result
 }
 
 /// Minimum spacing between runtime respawn attempts from reconnect paths.
 const RUNTIME_REVIVE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Respawn the harness API bridge when the daemon is up but the bridge is not.
-/// Returns whether a revive was attempted and succeeded.
-///
-/// A missing daemon is left alone on purpose: a self-dev reload takes the
-/// daemon socket away for a moment, and spawning a competing `jcode serve`
-/// from every reconnecting panel would fight the handoff.
+const DAEMON_HANDOFF_GRACE: Duration = Duration::from_secs(5);
+
+fn daemon_ready_for_revival(
+    first_missing: &mut Option<std::time::Instant>,
+    alive: bool,
+    now: std::time::Instant,
+) -> bool {
+    if alive {
+        *first_missing = None;
+        return true;
+    }
+    now.duration_since(*first_missing.get_or_insert(now)) >= DAEMON_HANDOFF_GRACE
+}
+
+static MISSING_DAEMON: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 fn revive_local_runtime() -> bool {
-    if !jcode_sdk::socket_accepts(&jcode_sdk::api::legacy_socket_path()) {
+    let alive = jcode_sdk::socket_accepts(&jcode_sdk::api::legacy_socket_path());
+    if !daemon_ready_for_revival(
+        &mut MISSING_DAEMON.lock().unwrap_or_else(|e| e.into_inner()),
+        alive,
+        std::time::Instant::now(),
+    ) {
         return false;
     }
     static LAST_ATTEMPT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -842,13 +863,15 @@ fn run_with_transports(
                                             reason: format!("Could not start session: {error}"),
                                         });
                                     }
-                                    if updates
-                                        .send(Update::Status(format!(
-                                            "create session failed: {error}"
-                                        )))
-                                        .is_err()
-                                        || !spawn_profile::retry_startup(request_id.as_deref())
-                                    {
+                                    let retry = spawn_profile::retry_startup(request_id.as_deref());
+                                    let status = if retry {
+                                        Update::StartupRetry(format!(
+                                            "Local session unavailable: {error}. Retrying…"
+                                        ))
+                                    } else {
+                                        Update::Status(format!("create session failed: {error}"))
+                                    };
+                                    if updates.send(status).is_err() || !retry {
                                         break;
                                     }
                                     // Keep the startup draft usable across a daemon
@@ -3050,6 +3073,17 @@ mod tests {
             delay = next_reconnect_delay(delay, &unknown);
         }
         assert_eq!(delay, MAX_RECONNECT_DELAY);
+    }
+
+    #[test]
+    fn missing_daemon_gets_a_handoff_window_not_a_permanent_veto() {
+        let now = std::time::Instant::now();
+        let mut missing = None;
+        assert!(!daemon_ready_for_revival(&mut missing, false, now));
+        let later = now + DAEMON_HANDOFF_GRACE;
+        assert!(daemon_ready_for_revival(&mut missing, false, later));
+        assert!(daemon_ready_for_revival(&mut missing, true, later));
+        assert!(!daemon_ready_for_revival(&mut missing, false, later));
     }
 
     #[test]

@@ -2173,6 +2173,18 @@ impl Workspace {
 
         match update {
             Update::Status(status) => self.status = status,
+            Update::StartupRetry(status) => {
+                if self.remotes.default_host.is_none() {
+                    for slot in &self.slots {
+                        if slot.panel.read(cx).is_startup_draft() {
+                            slot.panel.update(cx, |panel, cx| {
+                                panel.status = status.clone();
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+            }
             Update::RemoteStatus {
                 host,
                 message,

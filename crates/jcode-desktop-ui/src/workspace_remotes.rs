@@ -324,7 +324,11 @@ impl Workspace {
                     .child(
                         div()
                             .text_color(if failed { theme.ERROR } else { theme.TEXT_DIM })
-                            .child(panel.read(cx).status.clone()),
+                            .child(if !remote && !failed && !self.connected {
+                                format!("Local server: {}", self.status)
+                            } else {
+                                panel.read(cx).status.clone()
+                            }),
                     )
                     .when_some(
                         cloud

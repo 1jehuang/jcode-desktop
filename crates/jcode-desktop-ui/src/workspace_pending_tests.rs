@@ -590,3 +590,16 @@ fn empty_strip_shows_hint_offline_and_spawns_full_then_half_width(cx: &mut gpui:
         assert_eq!(w.slots[0].width_fraction, DEFAULT_WIDTH);
     });
 }
+
+#[gpui::test]
+fn local_startup_retry_is_visible_without_failing_the_draft(cx: &mut gpui::TestAppContext) {
+    let (workspace, vcx, _) = setup(cx);
+    workspace.update(vcx, |w, cx| {
+        w.push_test_panel(Panel::STARTUP_SESSION_ID, cx);
+        let reason = "Local session unavailable: connection refused. Retrying…";
+        w.apply(Update::StartupRetry(reason.into()), cx);
+        assert_eq!(w.slots[1].panel.read(cx).status, reason);
+        assert!(!w.remotes.startup_failed);
+        assert_ne!(w.slots[0].panel.read(cx).status, reason);
+    });
+}
