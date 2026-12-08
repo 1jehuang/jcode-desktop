@@ -89,11 +89,11 @@ pub fn init(cx: &mut App) {
                 let callback = cx.global::<MenuCallbacks>().show_all;
                 callback(cx);
             });
+            cx.bind_keys([
+                KeyBinding::new("cmd-,", OpenSettings, None),
+                KeyBinding::new("cmd-alt-h", HideOthers, None),
+            ]);
         }
-        cx.bind_keys([
-            KeyBinding::new("cmd-,", OpenSettings, None),
-            KeyBinding::new("cmd-alt-h", HideOthers, None),
-        ]);
         // Keep Jcode's existing navigation and closing conventions. Cmd-H
         // focuses left, Cmd-Q closes a panel, and Cmd-Shift-Q quits. Hide is
         // still available from the menu without stealing a workspace shortcut.

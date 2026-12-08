@@ -109,9 +109,51 @@ use workspace::{
     WidthPreset3, WidthPreset4, Workspace,
 };
 
+// GPUI appends bindings to an app-global vector. Opening another window must
+// not append the same bindings again. A newly loaded UI image still gets to
+// register its updated bindings in the existing host.
+#[derive(Default)]
+struct BindingInstallation {
+    workspace: usize,
+    composer: usize,
+}
+impl gpui::Global for BindingInstallation {}
+fn install_bindings(cx: &mut App, workspace: bool) -> bool {
+    static GENERATION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let generation = std::ptr::addr_of!(GENERATION) as usize;
+    let installed = cx.default_global::<BindingInstallation>();
+    let slot = if workspace {
+        &mut installed.workspace
+    } else {
+        &mut installed.composer
+    };
+    std::mem::replace(slot, generation) != generation
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn opening_more_windows_does_not_grow_the_app_keymap(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        bind_workspace_keys(cx);
+        input::bind_keys(cx);
+        application_menu::init(cx);
+        let count = cx.key_bindings().borrow().bindings().len();
+        assert!(count > 0);
+        for _ in 0..32 {
+            bind_workspace_keys(cx);
+            input::bind_keys(cx);
+            application_menu::init(cx);
+        }
+        assert_eq!(cx.key_bindings().borrow().bindings().len(), count);
+    });
+}
+
 /// The workspace keymap. Extracted so tests can dispatch through exactly the
 /// bindings the user presses, rather than a second copy that could drift.
 pub fn bind_workspace_keys(cx: &mut App) {
+    if !install_bindings(cx, true) {
+        return;
+    }
     terminal::bind_keys(cx);
     panel::voice::bind_keys(cx);
     panel::jarvis::bind_keys(cx);

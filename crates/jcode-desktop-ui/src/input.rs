@@ -79,6 +79,9 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    if !crate::install_bindings(cx, false) {
+        return;
+    }
     crate::text_selection::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, Some("PromptInput")),
