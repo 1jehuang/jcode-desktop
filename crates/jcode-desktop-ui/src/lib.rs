@@ -285,6 +285,7 @@ unsafe extern "C-unwind" fn activate(
     // SAFETY: the caller upholds ElementArenaContext::install requirements (same GPUI build, UI thread), as documented on this function.
     unsafe { host.install_element_arena_context() };
     init_harness();
+    let mut restored_path = None;
     let snapshot = if snapshot_len == 0 {
         // A `/restart-all` relaunch names its own saved window state.
         let restart = {
@@ -292,9 +293,14 @@ unsafe extern "C-unwind" fn activate(
             let window = unsafe { &*window.cast::<Window>() };
             // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
             let app = unsafe { &*app.cast::<App>() };
-            workspace::restart::take_restore_state(window, app)
+            workspace::restart::read_restore_state(window, app)
         };
-        restart.or_else(workspace::recovery::load)
+        restart
+            .map(|(snapshot, path)| {
+                restored_path = Some(path);
+                snapshot
+            })
+            .or_else(workspace::recovery::load)
     } else {
         // SAFETY: the caller passes a pointer/length pair describing a readable buffer that stays alive for this call (ABI contract; null only with length 0 is handled by the caller).
         let bytes = unsafe { std::slice::from_raw_parts(snapshot, snapshot_len) };
@@ -307,6 +313,7 @@ unsafe extern "C-unwind" fn activate(
         }
     };
 
+    let restored_workspace = snapshot.is_some();
     let activated = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the host passes exclusive pointers to its live Window and App for the duration of this callback, per the plugin ABI.
         let window = unsafe { &mut *window.cast::<Window>() };
@@ -342,8 +349,8 @@ unsafe extern "C-unwind" fn activate(
                 != jcode_desktop_api::LaunchMode::SinglePanel
                 && (!fixture || std::env::var_os("JCODE_DESKTOP_SCREENSHOT_CHANGELOG").is_some());
             if changelog_enabled && changelog::should_open(snapshot_len != 0) {
-                if snapshot_len != 0 {
-                    // A hot reload must never move the user. Offer the notes
+                if restored_workspace {
+                    // Restoring from disk or a hot reload must never move the user. Offer the notes
                     // beside the restored layout instead of jumping to them.
                     workspace.open_changelog_in_background(cx);
                 } else {
@@ -361,6 +368,14 @@ unsafe extern "C-unwind" fn activate(
         // rebuild must not steal OS focus if the user switched applications.
     }));
     if activated.is_ok() {
+        if let Some(path) = restored_path {
+            if let Err(error) = std::fs::remove_file(&path) {
+                eprintln!(
+                    "could not consume restored workspace {}: {error}",
+                    path.display()
+                );
+            }
+        }
         ACTIVATE_OK
     } else {
         ACTIVATE_FAILED
