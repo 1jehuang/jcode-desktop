@@ -123,11 +123,18 @@ pub fn short_voice_status(error: &str) -> String {
     } else if lower.starts_with("no supported microphone") {
         "Check microphone access".into()
     } else if lower.starts_with("unable to reach the voice transcription service") {
-        "Cannot reach voice service".into()
+        "Nari unreachable · Check connection".into()
     } else if lower.starts_with("sign in to jcode") {
         "Sign in to Jcode".into()
+    } else if lower.starts_with("voice transcription is unavailable for this subscription") {
+        "Voice unavailable on this plan".into()
+    } else if lower.starts_with("audio must be a nonempty mono pcm16 wav") {
+        "Invalid audio · Record a shorter clip".into()
+    } else if lower.starts_with("voice transcription response exceeds the size limit") {
+        "Response too large · Try a shorter clip".into()
     } else if error.chars().count() > 40 {
-        "Voice failed".into()
+        // Unknown errors can contain private details. Never echo them into the OS pill.
+        "Voice error · Check Desktop log".into()
     } else {
         error.trim_end_matches('.').to_string()
     }
@@ -307,11 +314,35 @@ mod tests {
             ),
             (
                 "Unable to reach the voice transcription service",
-                "Cannot reach voice service",
+                "Nari unreachable · Check connection",
             ),
             (
                 "Sign in to Jcode to use voice transcription",
                 "Sign in to Jcode",
+            ),
+        ] {
+            assert_eq!(global_pill_error(error), label);
+        }
+    }
+
+    #[test]
+    fn long_backend_errors_keep_a_cause_or_direct_users_to_the_log() {
+        for (error, label) in [
+            (
+                "Voice transcription is unavailable for this subscription",
+                "Voice unavailable on this plan",
+            ),
+            (
+                "Audio must be a nonempty mono PCM16 WAV, at most 5 minutes and 10 MiB",
+                "Invalid audio · Record a shorter clip",
+            ),
+            (
+                "Voice transcription response exceeds the size limit",
+                "Response too large · Try a shorter clip",
+            ),
+            (
+                "An unknown backend returned a long diagnostic with private details",
+                "Voice error · Check Desktop log",
             ),
         ] {
             assert_eq!(global_pill_error(error), label);
