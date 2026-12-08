@@ -44,7 +44,7 @@ fn reconnect_turn_completion_reconciles_idle_and_active_history(cx: &mut gpui::T
                 pending_soft_interrupts: None,
             }, cx);
             assert_eq!(panel.activity_active(), active);
-            panel.apply(&ApiEvent::TurnDone { session_id: panel.session_id.clone(), pending_soft_interrupts: None }, cx);
+            panel.apply(&jcode_desktop_harness::synthetic_turn_done(&panel.session_id), cx);
             assert_eq!(panel.status_line(), "Ready");
             assert!(!panel.activity_active());
         });

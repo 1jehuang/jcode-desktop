@@ -274,17 +274,11 @@ mod tests {
         assert!(vcx.debug_bounds("response-stats").is_none());
         panel.update(vcx, |panel, cx| {
             panel.apply(
-                &ApiEvent::TurnDone {
-                    session_id: "stats".into(),
-                    pending_soft_interrupts: None,
-                },
+                &jcode_desktop_harness::synthetic_turn_done("stats"),
                 cx,
             );
             panel.apply(
-                &ApiEvent::TurnDone {
-                    session_id: "stats".into(),
-                    pending_soft_interrupts: None,
-                },
+                &jcode_desktop_harness::synthetic_turn_done("stats"),
                 cx,
             );
             panel.apply(

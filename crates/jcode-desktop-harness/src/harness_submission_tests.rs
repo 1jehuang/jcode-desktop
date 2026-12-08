@@ -330,10 +330,7 @@ mod socket_tests {
         });
         worker.send("already delivered", images());
         assert_steering(worker.request(), "already delivered", images());
-        worker.event(ApiEvent::TurnDone {
-            session_id: "s1".into(),
-            pending_soft_interrupts: None,
-        });
+        worker.event(crate::synthetic_turn_done("s1"));
         worker.wait_for(|update| {
             matches!(
                 update,

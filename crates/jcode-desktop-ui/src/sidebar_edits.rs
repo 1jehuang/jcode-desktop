@@ -101,10 +101,7 @@ mod tests {
             };
             assert!(super::refresh_after(&event));
         }
-        assert!(super::refresh_after(&jcode_sdk::ApiEvent::TurnDone {
-            session_id: "session".into(),
-            pending_soft_interrupts: None,
-        }));
+        assert!(super::refresh_after(&jcode_desktop_harness::synthetic_turn_done("session")));
         assert!(!super::refresh_after(&jcode_sdk::ApiEvent::TextDelta {
             message_id: None,
             session_id: "session".into(),

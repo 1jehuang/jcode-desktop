@@ -321,10 +321,7 @@ fn large_transcript_stream_keeps_one_live_row_and_reuses_settled_cache(
     }
     panel.update(vcx, |panel, cx| {
         panel.apply(
-            &jcode_sdk::ApiEvent::TurnDone {
-                session_id: "large-cache-stream".into(),
-                pending_soft_interrupts: None,
-            },
+            &jcode_desktop_harness::synthetic_turn_done("large-cache-stream"),
             cx,
         );
     });

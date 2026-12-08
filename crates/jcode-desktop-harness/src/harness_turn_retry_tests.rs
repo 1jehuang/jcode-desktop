@@ -39,10 +39,7 @@ fn fail_turn(server: &Server, message: &str) {
         code: jcode_sdk::api::ErrorCode::Internal,
         message: message.into(),
     });
-    server.event(ApiEvent::TurnDone {
-        session_id: "same-id".into(),
-        pending_soft_interrupts: None,
-    });
+    server.event(crate::synthetic_turn_done("same-id"));
 }
 
 fn retry_phase(update: &Update) -> Option<String> {

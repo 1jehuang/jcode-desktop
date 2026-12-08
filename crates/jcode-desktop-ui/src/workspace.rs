@@ -10642,10 +10642,7 @@ mod tests {
                 workspace.apply(
                     Update::Event {
                         session_id: "sidebar-activity".into(),
-                        event: jcode_sdk::ApiEvent::TurnDone {
-                            session_id: "sidebar-activity".into(),
-                            pending_soft_interrupts: None,
-                        },
+                        event: jcode_desktop_harness::synthetic_turn_done("sidebar-activity"),
                     },
                     cx,
                 );
@@ -12236,10 +12233,7 @@ mod tests {
             workspace.apply(
                 Update::Event {
                     session_id: "active".into(),
-                    event: jcode_sdk::ApiEvent::TurnDone {
-                        session_id: "active".into(),
-                        pending_soft_interrupts: None,
-                    },
+                    event: jcode_desktop_harness::synthetic_turn_done("active"),
                 },
                 cx,
             );

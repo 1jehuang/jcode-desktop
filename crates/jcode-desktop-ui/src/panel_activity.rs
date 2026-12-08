@@ -894,10 +894,7 @@ mod tests {
             }
             panel.update(vcx, |panel, cx| match terminal {
                 "done" => panel.apply(
-                    &ApiEvent::TurnDone {
-                        session_id: "tail-test".into(),
-                        pending_soft_interrupts: None,
-                    },
+                    &jcode_desktop_harness::synthetic_turn_done("tail-test"),
                     cx,
                 ),
                 "error" => panel.apply(
@@ -985,10 +982,7 @@ mod tests {
         assert_inline_status(vcx);
         panel.update(vcx, |panel, cx| {
             panel.apply(
-                &ApiEvent::TurnDone {
-                    session_id: "activity-test".into(),
-                    pending_soft_interrupts: None,
-                },
+                &jcode_desktop_harness::synthetic_turn_done("activity-test"),
                 cx,
             );
             assert!(!panel.activity_active());

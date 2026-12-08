@@ -40,10 +40,7 @@ fn interrupted_session_continues_once_without_composer_input() {
         if session_id == "s1" && content.is_empty() && system_reminder.as_deref() == Some("Continue interrupted work.") && images.is_empty())
     );
     worker.wait_for(|update| matches!(update, Update::Event { event: ApiEvent::SessionStatus { status, .. }, .. } if status == "running"));
-    worker.event(ApiEvent::TurnDone {
-        session_id: "s1".into(),
-        pending_soft_interrupts: None,
-    });
+    worker.event(crate::synthetic_turn_done("s1"));
     worker.event(recovery_event("s1"));
     recovery_fence(&worker);
     assert!(
@@ -73,10 +70,7 @@ fn already_running_or_completed_turn_suppresses_stale_recovery() {
             status: "running".into(),
             pending_soft_interrupts: None,
         },
-        ApiEvent::TurnDone {
-            session_id: "s1".into(),
-            pending_soft_interrupts: None,
-        },
+        crate::synthetic_turn_done("s1"),
         ApiEvent::SessionStatus {
             session_id: "s1".into(),
             status: "cancelled".into(),
@@ -114,10 +108,7 @@ fn user_submission_supersedes_automatic_continuation() {
     assert!(
         matches!(worker.request(), ApiRequest::SendMessage { content, .. } if content == "new instructions")
     );
-    worker.event(ApiEvent::TurnDone {
-        session_id: "s1".into(),
-        pending_soft_interrupts: None,
-    });
+    worker.event(crate::synthetic_turn_done("s1"));
     worker.event(recovery_event("s1"));
     recovery_fence(&worker);
     assert!(worker.requests.try_recv().is_err());

@@ -31,3 +31,10 @@ pub fn client_version() -> &'static str {
         .copied()
         .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
+
+/// Construct a completion for fixtures and demo sessions using the legacy wire
+/// shape. New SDKs default optional completion metadata when it is absent.
+pub fn synthetic_turn_done(session_id: &str) -> jcode_sdk::ApiEvent {
+    serde_json::from_value(serde_json::json!({"ev": "turn_done", "session_id": session_id}))
+        .expect("valid synthetic turn_done event")
+}

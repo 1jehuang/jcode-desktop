@@ -4029,10 +4029,7 @@ mod tests {
     fn completed_worker_can_detach_without_waiting_for_idle_status() {
         let mut active = true;
         update_turn_activity(
-            &ApiEvent::TurnDone {
-                session_id: "s1".into(),
-                pending_soft_interrupts: None,
-            },
+            &crate::synthetic_turn_done("s1"),
             &mut active,
         );
         assert!(!active);

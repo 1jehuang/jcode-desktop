@@ -94,10 +94,7 @@ impl Panel {
                     cx,
                 );
                 self.apply(
-                    &ApiEvent::TurnDone {
-                        session_id: self.session_id.clone(),
-                        pending_soft_interrupts: None,
-                    },
+                    &jcode_desktop_harness::synthetic_turn_done(&self.session_id),
                     cx,
                 );
             }

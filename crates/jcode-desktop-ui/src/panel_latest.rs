@@ -221,10 +221,7 @@ mod tests {
             assert!(vcx.debug_bounds("latest-activity").is_some());
             panel.update(vcx, |panel, cx| {
                 let event = match terminal {
-                    "done" => ApiEvent::TurnDone {
-                        session_id: "latest-activity".into(),
-                        pending_soft_interrupts: None,
-                    },
+                    "done" => jcode_desktop_harness::synthetic_turn_done("latest-activity"),
                     "error" => ApiEvent::Error {
                         code: jcode_sdk::api::ErrorCode::Internal,
                         message: "Provider failed".into(),

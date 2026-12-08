@@ -194,10 +194,7 @@ fn sidebar_retains_list_for_streaming_text_but_refreshes_metadata(cx: &mut gpui:
     );
     panel.update(vcx, |panel, cx| {
         panel.apply(
-            &jcode_sdk::ApiEvent::TurnDone {
-                session_id: panel.session_id.clone(),
-                pending_soft_interrupts: None,
-            },
+            &jcode_desktop_harness::synthetic_turn_done(&panel.session_id),
             cx,
         );
         cx.notify();

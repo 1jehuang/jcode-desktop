@@ -37,10 +37,7 @@ fn panel(cx: &mut gpui::TestAppContext) -> (Entity<Panel>, std::sync::mpsc::Rece
 fn turn_done(p: &mut Panel, cx: &mut Context<Panel>) {
     p.pending_users.clear();
     p.apply(
-        &ApiEvent::TurnDone {
-            session_id: p.session_id.clone(),
-            pending_soft_interrupts: None,
-        },
+        &jcode_desktop_harness::synthetic_turn_done(&p.session_id),
         cx,
     );
 }

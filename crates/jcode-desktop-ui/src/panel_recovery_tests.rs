@@ -57,10 +57,7 @@ fn failed_turn(panel: &mut Panel, message: &str, cx: &mut Context<Panel>) {
     );
     panel.apply(&error(message), cx);
     panel.apply(
-        &ApiEvent::TurnDone {
-            session_id: panel.session_id.clone(),
-            pending_soft_interrupts: None,
-        },
+        &jcode_desktop_harness::synthetic_turn_done(&panel.session_id),
         cx,
     );
     assert!(matches!(panel.items.last(), Some(Item::Stopped(notice)) if notice.detail == message));
