@@ -130,6 +130,9 @@ def run_mode(mode, pair, root, args):
                 "VK_DRIVER_FILES": str(args.driver)})
     if mode == "plugin":
         env["JCODE_DESKTOP_UI"] = str(pair / "libjcode_desktop_ui.so")
+        # Current hosts start linked and only load a first plugin on opt-in.
+        # CARGO is /usr/bin/true in this private process, so no build runs.
+        env["JCODE_DESKTOP_STARTUP_REBUILD"] = "1"
     wm_config = root / "openbox.xml"
     wm_config.write_text('<openbox_config xmlns="http://openbox.org/3.4/rc">'
                          '<applications><application class="*"><decor>no</decor>'
