@@ -408,7 +408,7 @@ fn asset_cache_releases_superseded_payloads_under_churn() {
     for (count, size) in [(ASSET_CACHE_ENTRIES + 1, 32), (10, 1024 * 1024)] {
         let mut first = None;
         for n in 0..count {
-            let svg = format!("<svg><!--{n:0size$}--></svg>");
+            let svg = format!("<svg><!--{n}{}--></svg>", "x".repeat(size));
             let data = base64::engine::general_purpose::STANDARD.encode(svg);
             let image = cache.image("image/svg+xml", &data).unwrap();
             first.get_or_insert_with(|| std::sync::Arc::downgrade(&image));
