@@ -4265,7 +4265,6 @@ dependencies = [
  "jcode-sys",
  "libc",
  "tempfile",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
