@@ -4194,6 +4194,7 @@ dependencies = [
  "jcode-desktop-api",
  "jcode-desktop-harness",
  "jcode-desktop-model",
+ "jcode-desktop-sys",
  "jcode-desktop-ui",
  "libc",
  "libloading",
@@ -4291,6 +4292,7 @@ dependencies = [
  "jcode-desktop-harness",
  "jcode-desktop-model",
  "jcode-desktop-motion",
+ "jcode-desktop-sys",
  "jcode-desktop-ui-core",
  "jcode-desktop-updater",
  "jcode-desktop-voice",
@@ -4596,7 +4598,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "dirs 5.0.1",
  "futures",
  "jcode-core",
  "jcode-env",
@@ -4621,7 +4622,6 @@ dependencies = [
 name = "jcode-schema-dialect"
 version = "0.1.0"
 dependencies = [
- "dirs 5.0.1",
  "jcode-env",
  "serde",
  "serde_json",
@@ -4682,11 +4682,9 @@ name = "jcode-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs 5.0.1",
  "jcode-core",
  "jcode-env",
  "jcode-sys",
- "libc",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -4744,7 +4742,6 @@ name = "jcode-terminal-launch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs 5.0.1",
  "jcode-env",
 ]
 
