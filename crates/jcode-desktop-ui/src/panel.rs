@@ -6199,9 +6199,9 @@ fn todo_goal_gate_segments(goal: &jcode_base::todo::TodoGoal) -> Vec<TodoGateSeg
         segments.push(TodoGateSegment {
             label: "Delivery",
             state: state.as_str().into(),
-            tone: if state >= t::DeliveryState::WorkflowValidated {
+            tone: if state >= t::DeliveryState::Delivered {
                 TodoTone::Ok
-            } else if state == t::DeliveryState::Integrated {
+            } else if state == t::DeliveryState::PartiallyDelivered {
                 TodoTone::Warn
             } else {
                 TodoTone::Fail
@@ -6293,7 +6293,7 @@ fn intent_understanding_tone(state: jcode_base::todo::IntentUnderstanding) -> To
     match state {
         I::Uncertain => TodoTone::Fail,
         I::Partial => TodoTone::Warn,
-        I::Clear | I::Complete => TodoTone::Ok,
+        I::Clear => TodoTone::Ok,
     }
 }
 
@@ -10169,7 +10169,7 @@ fn demo_item_fixtures() -> Vec<Item> {
                     feedback_loop_traceability: Some(
                         jcode_base::todo::FeedbackLoopTraceability::Partial,
                     ),
-                    delivery_state: Some(jcode_base::todo::DeliveryState::ChangeMade),
+                    delivery_state: Some(jcode_base::todo::DeliveryState::PartiallyDelivered),
                     ..Default::default()
                 },
                 jcode_base::todo::TodoGoal {
@@ -10184,7 +10184,7 @@ fn demo_item_fixtures() -> Vec<Item> {
                     feedback_loop_traceability: Some(
                         jcode_base::todo::FeedbackLoopTraceability::Complete,
                     ),
-                    delivery_state: Some(jcode_base::todo::DeliveryState::OutcomeDelivered),
+                    delivery_state: Some(jcode_base::todo::DeliveryState::Delivered),
                     ..Default::default()
                 },
             ],
