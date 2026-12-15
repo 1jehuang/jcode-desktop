@@ -11,13 +11,14 @@ from PIL import Image, ImageChops
 
 def surface(image):
     image = image.convert('RGB')
-    cropped = image.crop((280, 100, image.width-20, image.height-50))
+    # Sidebar visibility changes the left edge of the centered transcript.
+    cropped = image.crop((20, 100, image.width-20, image.height-50))
     r, g, b = cropped.split()
     white = ImageChops.darker(ImageChops.darker(r, g), b).point(lambda p: 255 if p == 255 else 0)
     box = white.getbbox()
     if box is None or box[2]-box[0] < 500 or box[3]-box[1] < 350:
         return None
-    return box[0]+280, box[1]+100, box[2]+280, box[3]+100
+    return box[0]+20, box[1]+100, box[2]+20, box[3]+100
 
 
 def changed(a, b, box):

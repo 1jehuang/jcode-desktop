@@ -15,6 +15,7 @@ const PREFERRED: &[&str] = &[
     "content",
     "task",
     "action",
+    "title",
 ];
 
 // Return only decoded string content. An unfinished escape (including either

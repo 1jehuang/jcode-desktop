@@ -636,6 +636,7 @@ fn connect(client_name: &str) -> jcode_sdk::Result<JcodeClient> {
     let attempt = || {
         JcodeClient::connect(ConnectOptions {
             client_name: format!("jcode-desktop-{client_name}/{}", crate::client_version()),
+            supports_inline_html: client_name == "panel" && crate::supports_inline_html(),
             ensure_runtime: false,
             // Temporarily disabled until inline tool responses have broader testing.
             supports_user_response: false,

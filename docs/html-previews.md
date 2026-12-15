@@ -1,6 +1,23 @@
 # Inline HTML previews
 
-Jcode Desktop recognizes **completed** fenced `html-preview` blocks as opt-in
+On supported Linux clients, ask the model to show an interactive chart or demo.
+The model can call `inline_html` directly, for example:
+
+```json
+{"title":"Counter","html":"<button onclick='this.textContent++'>0</button>"}
+```
+
+Desktop advertises `supports_inline_html` to the harness when the local renderer
+dependencies are available, even for remotely hosted agents. Other clients default
+to off. A mobile client should opt in only after it can isolate untrusted scripts
+from the app, device files, network, and persistent browser data.
+
+Accumulate input JSON by call ID, then render the decoded `html` only on successful
+completion. Display `title` as plain text. On resume use the `inline_html` history
+tool input with the success receipt `Interactive preview ready.` The document
+survives session changes, but browser state does not.
+
+Desktop also recognizes **completed** fenced `html-preview` blocks as opt-in
 interactive artifacts. Ordinary `html` fences, unfenced HTML, incomplete streamed
 fences, and reasoning remain text/code. No HTML is interpreted by the host app.
 
@@ -63,15 +80,16 @@ error card with source/copy still available. No sandbox-disabling fallback exist
 
 ## Runtime
 
-Currently Linux-only. Arch packages: `python-gobject`, `python-cairo`,
-`webkit2gtk-4.1`, `xorg-server-xvfb`. The runtime is embedded in the UI library,
+Currently Linux-only. Arch packages: `python-gobject`, `xorg-server-xvfb`, and
+either `webkitgtk-6.0` with `libxtst` or `webkit2gtk-4.1` with `python-cairo`.
+The runtime is embedded in the UI library,
 so installation does not require finding a source checkout. macOS/Windows need
 an equivalent isolated backend before interactive rendering is enabled there.
 
 ## Verification
 
 ```sh
-cargo test -p jcode-desktop-ui --lib html_preview
+justrust test -p jcode-desktop-ui --lib html
 python3 scripts/test_html_preview.py
 python3 scripts/screenshot.py target/html-preview.png --transcript html --html-interact
 ```

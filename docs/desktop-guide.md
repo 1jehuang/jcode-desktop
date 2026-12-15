@@ -276,12 +276,13 @@ changing the saved preference.
 
 ## Inline HTML previews (Linux)
 
-Completed `html-preview` fenced blocks render interactive HTML/CSS/JavaScript
+The `inline_html` tool and completed `html-preview` fences render interactive HTML/CSS/JavaScript
 inside chat. Use them for font comparisons and self-contained UI demonstrations.
 Ordinary `html` blocks remain source code. Preview cards include source, copy,
 expand, and pause controls. Generated content has no network, file, or app access.
 
-This optional backend requires Python GI, Cairo, WebKitGTK 4.1, and Xvfb. See
+This optional backend requires Python GI, Xvfb, and WebKitGTK 6.0 with libXtst
+or WebKitGTK 4.1 with Python Cairo. See
 [HTML previews](html-previews.md) for syntax, isolation, limits, and the
 bundled interactive font sampler. Choosing a font in a preview does not change
 chat settings.

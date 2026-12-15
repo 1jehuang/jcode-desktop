@@ -57,6 +57,7 @@ impl RemoteTransports {
             jcode_sdk::Error::new(jcode_sdk::ErrorKind::InvalidOption, message)
         })?;
         let options = SshConnectOptions {
+            supports_inline_html: crate::supports_inline_html(),
             // Temporarily disabled until inline tool responses have broader testing.
             supports_user_response: false,
             client_name: format!("jcode-desktop-remote/{}", crate::client_version()),

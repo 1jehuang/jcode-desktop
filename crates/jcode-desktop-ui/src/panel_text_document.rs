@@ -210,7 +210,9 @@ pub(super) fn segments_with_display(
             error,
             ..
         } => {
-            if name == "todo" {
+            // These cards have their own controls. The raw invocation isn't
+            // visible transcript text (HTML has an explicit Copy button).
+            if name == "todo" || name == "inline_html" {
                 return result;
             }
             let files = diff_review::inline_result_files(

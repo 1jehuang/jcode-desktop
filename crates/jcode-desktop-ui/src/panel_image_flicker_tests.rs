@@ -277,3 +277,72 @@ fn settled_html_preview_keeps_its_instance_across_streaming_ancestor_changes(
         "unchanged settled HTML preview remounted across streaming boundaries"
     );
 }
+
+#[gpui::test]
+fn inline_html_requires_success_and_replays_the_same_document(cx: &mut gpui::TestAppContext) {
+    let (panel, vcx) = cx.add_window_view(|_, cx| {
+        Panel::new("html".into(), None, None, crate::harness::spawn_inert(), cx)
+    });
+    let source = "<pre>```\nλ</pre><script>document.title = 'ok'</script>";
+    let input = serde_json::json!({"title":"Sample", "html":source});
+    panel.update(vcx, |panel, cx| {
+        panel.apply(
+            &ApiEvent::ToolStart {
+                session_id: "html".into(),
+                call_id: "one".into(),
+                name: "inline_html".into(),
+            },
+            cx,
+        );
+        let json = input.to_string();
+        for delta in [&json[..4], &json[4..]] {
+            panel.apply(
+                &ApiEvent::ToolInputDelta {
+                    session_id: "html".into(),
+                    call_id: "one".into(),
+                    delta: delta.into(),
+                },
+                cx,
+            );
+        }
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("html-preview-card").is_none());
+    let receipt = "Interactive preview ready.";
+    panel.update(vcx, |panel, cx| {
+        panel.apply(
+            &ApiEvent::ToolDone {
+                session_id: "html".into(),
+                call_id: "one".into(),
+                name: "inline_html".into(),
+                output: receipt.into(),
+                error: None,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("html-preview-card").is_some());
+    let history = |content: &str| jcode_sdk::HistoryMessage {
+        response_stats: None,
+        role: "tool".into(),
+        content: content.into(),
+        tool: Some(jcode_sdk::HistoryTool {
+            id: "one".into(),
+            name: "inline_html".into(),
+            input: input.clone(),
+        }),
+    };
+    assert!(Panel::history_items(vec![history("Rejected")], vec![]).is_empty());
+    panel.update(vcx, |panel, cx| {
+        *panel.items = Panel::history_items(vec![history(receipt)], vec![]);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("html-preview-card").is_some());
+    assert_eq!(
+        vcx.read(|cx| crate::html_preview::test_instance_ids(source, cx))
+            .len(),
+        1
+    );
+}

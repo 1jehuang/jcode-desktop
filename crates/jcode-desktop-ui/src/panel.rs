@@ -2503,6 +2503,17 @@ impl Panel {
                         .map(|image| Item::Image(TranscriptImage::from_rendered(image))),
                 );
             }
+            if let Some(tool) = jcode_sdk::api::inline_html::completed_call(&message) {
+                items.push(Item::Tool {
+                    call_id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    input: tool.input.to_string(),
+                    output: message.content,
+                    done: true,
+                    error: None,
+                });
+                continue;
+            }
             match message.role.as_str() {
                 "user" => {
                     items.push(Item::User(message.content));
@@ -3957,6 +3968,13 @@ impl Panel {
                             if *done { "finished" } else { "running" }
                         ))
                         .into_any_element();
+                }
+                if name == jcode_sdk::api::inline_html::NAME
+                    && *done
+                    && error.is_none()
+                    && let Some(card) = crate::html_preview::tool_card(input, index)
+                {
+                    return card.into_any_element();
                 }
                 let (offset, opacity, animating) = self
                     .arriving_tools
@@ -10058,10 +10076,18 @@ fn demo_items(fixture: Option<&str>) -> Vec<Item> {
     if crate::harness::screenshot_mode() && fixture.as_deref() == Some("html") {
         return vec![
             Item::User("Show me different fonts directly in this chat.".into()),
-            Item::Assistant(format!(
-                "Here are live font pairings. Click inside to interact.\n\n```html-preview\n{}\n```",
-                include_str!("../../../assets/previews/font-pairings.html")
-            )),
+            Item::Tool {
+                call_id: "font-sampler".into(),
+                name: "inline_html".into(),
+                input: serde_json::json!({
+                    "title": "Interactive font pairings",
+                    "html": include_str!("../../../assets/previews/font-pairings.html").trim_end(),
+                })
+                .to_string(),
+                output: jcode_sdk::api::inline_html::RECEIPT.into(),
+                done: true,
+                error: None,
+            },
         ];
     }
     if crate::harness::screenshot_mode() && fixture.as_deref() == Some("streaming") {

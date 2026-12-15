@@ -22,10 +22,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_SOURCE: usize = 262_144;
+use jcode_sdk::api::inline_html::{Document, MAX_BYTES as MAX_SOURCE};
 const MAX_OUTPUT: u64 = 12 * 1024 * 1024;
 const RUNTIME: &str = include_str!("html_preview_runtime.py");
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Pass raw HTML directly to the isolated renderer, never through a Markdown
+/// fence (a document can itself contain arbitrary Markdown or backticks).
+pub(crate) fn tool_card(input: &str, row: usize) -> Option<impl IntoElement + use<>> {
+    let Document { title, html } = Document::parse(input)?;
+    Some(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .truncate()
+                    .text_color(Theme::global().TEXT)
+                    .child(title),
+            )
+            .child(HtmlPreview::new(html, row, 0)),
+    )
+}
 
 #[derive(IntoElement)]
 pub(crate) struct HtmlPreview {
@@ -71,7 +91,7 @@ impl Worker {
             return Err("Preview exceeds the 256 KiB limit.".into());
         }
         if !cfg!(target_os = "linux") {
-            return Err("Interactive HTML previews currently require Linux with WebKitGTK 4.1. Source is still available.".into());
+            return Err("Interactive HTML previews currently require Linux with WebKitGTK 6.0 or 4.1. Source is still available.".into());
         }
         if ACTIVE
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
@@ -121,7 +141,7 @@ fn run_worker(
         command.process_group(0);
     }
     let mut child = command.spawn().map_err(|e| {
-        format!("Cannot start HTML runtime: {e}. Install Python GI, Cairo, WebKitGTK 4.1 and Xvfb.")
+        format!("Cannot start HTML runtime: {e}. Install Python GI, Cairo, WebKitGTK 6.0 or 4.1 and Xvfb.")
     })?;
     let mut stdin = child.stdin.take().ok_or("HTML runtime stdin unavailable")?;
     let stdout = child
