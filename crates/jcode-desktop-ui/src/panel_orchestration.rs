@@ -9,10 +9,14 @@ use crate::harness::{LiveSession, UnfinishedTodo};
 use crate::theme::Theme;
 
 pub(crate) const SESSION_ID: &str = "orchestration://sessions";
+#[path = "panel_swarm_graph.rs"]
+mod graph;
+pub(crate) const GRAPH_PREFIX: &str = "graphvis://";
 const POLL: Duration = Duration::from_secs(1);
 
 pub(super) struct State {
     pub(super) sessions: Vec<LiveSession>,
+    graph: Option<graph::Graph>,
     loaded: bool,
     scroll: ScrollHandle,
     opener: Option<SessionOpener>,
@@ -24,6 +28,7 @@ impl State {
     pub(super) fn fixture() -> Self {
         Self {
             sessions: fixture_sessions(),
+            graph: None,
             loaded: true,
             scroll: ScrollHandle::new(),
             opener: None,
@@ -71,6 +76,7 @@ impl Panel {
             } else {
                 Vec::new()
             },
+            graph: None,
             loaded: fixture,
             scroll: ScrollHandle::new(),
             opener: Some(opener),
@@ -96,6 +102,9 @@ impl Panel {
         _cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let state = self.orchestration.as_ref().expect("orchestration state");
+        if let Some(graph) = &state.graph {
+            return graph.render(state, &self.focus_handle, _window, _cx);
+        }
         let running = state.sessions.iter().filter(|s| s.running).count();
         let mut list = div()
             .id("orchestration-list")

@@ -1,0 +1,610 @@
+//! Session-scoped swarm view. Only delivery metadata drives travelling pulses.
+use super::*;
+use crate::harness::{
+    swarm_graph::{Node, snapshot},
+    swarm_traffic::{Flight, recent},
+};
+use crate::panel::usage::MeterTooltip;
+use gpui::{AnyElement, FocusHandle, PathBuilder, Rgba, canvas, point};
+use std::{
+    collections::{HashMap, HashSet},
+    f32::consts::{PI, TAU},
+    time::Instant,
+};
+
+const FLIGHT: f32 = 1.45;
+#[derive(Default)]
+pub(super) struct Graph {
+    nodes: Vec<Node>,
+    seen: Option<HashMap<String, Instant>>,
+    flights: Vec<(Instant, Flight)>,
+    fixture: bool,
+}
+
+impl State {
+    pub(in crate::panel) fn screenshot(graph: bool) -> Self {
+        let mut state = Self::fixture();
+        if graph {
+            let mut nodes = Vec::new();
+            for (i, (title, context)) in [
+                ("Coordinator", 42.),
+                ("Session adapter", 73.),
+                ("Graph layout", 31.),
+                ("Integration", 12.),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut session = state.sessions[i % 2].clone();
+                session.session_id = i.to_string();
+                session.title = title.into();
+                session.running = i != 3;
+                if i == 3 {
+                    for todo in &mut session.todos {
+                        todo.status = "pending".into();
+                    }
+                }
+                nodes.push(Node {
+                    session,
+                    parent: (i > 0).then(|| "0".into()),
+                    dependencies: if i == 3 {
+                        vec!["1".into(), "2".into()]
+                    } else {
+                        vec![]
+                    },
+                    context: Some(context),
+                });
+            }
+            state.graph = Some(Graph {
+                nodes,
+                fixture: true,
+                flights: vec![
+                    (
+                        Instant::now(),
+                        Flight {
+                            id: "report".into(),
+                            from: "1".into(),
+                            to: "0".into(),
+                            report: true,
+                        },
+                    ),
+                    (
+                        Instant::now(),
+                        Flight {
+                            id: "dm".into(),
+                            from: "0".into(),
+                            to: "2".into(),
+                            report: false,
+                        },
+                    ),
+                ],
+                ..Default::default()
+            });
+        }
+        state
+    }
+}
+
+impl Panel {
+    pub(crate) fn new_graph(
+        id: String,
+        opener: SessionOpener,
+        bridge: crate::harness::Bridge,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::new(
+            format!("{GRAPH_PREFIX}{id}"),
+            Some("Swarm graph".into()),
+            None,
+            bridge,
+            cx,
+        );
+        panel.items.clear();
+        let fixture = crate::harness::screenshot_mode();
+        let mut state = if fixture {
+            State::screenshot(true)
+        } else {
+            State {
+                sessions: vec![],
+                loaded: false,
+                graph: Some(Graph::default()),
+                scroll: ScrollHandle::new(),
+                opener: None,
+                _poll: None,
+            }
+        };
+        state.opener = Some(opener);
+        if !fixture && !cfg!(test) {
+            state._poll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let session = id.clone();
+                    let (nodes, events) = cx
+                        .background_executor()
+                        .spawn(async move { (snapshot(&session), recent()) })
+                        .await;
+                    if this
+                        .update(cx, |panel, cx| {
+                            let Some(state) = panel.orchestration.as_mut() else {
+                                return;
+                            };
+                            let Some(graph) = state.graph.as_mut() else {
+                                return;
+                            };
+                            if graph.refresh(nodes, events) || !state.loaded {
+                                state.loaded = true;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    cx.background_executor().timer(POLL).await;
+                }
+            }));
+        }
+        panel.orchestration = Some(state);
+        panel
+    }
+}
+
+impl Graph {
+    fn refresh(&mut self, nodes: Vec<Node>, events: Vec<Flight>) -> bool {
+        let changed = self.nodes != nodes;
+        self.nodes = nodes;
+        let now = Instant::now();
+        self.flights
+            .retain(|(start, _)| now.duration_since(*start).as_secs_f32() < FLIGHT);
+        let ids: HashSet<_> = self
+            .nodes
+            .iter()
+            .map(|n| n.session.session_id.as_str())
+            .collect();
+        // Establish a watermark without replaying historical traffic on open.
+        let initial = self.seen.is_none();
+        let seen = self.seen.get_or_insert_with(HashMap::new);
+        // A busy writer can cause an empty poll. Keep IDs beyond the feed's 5s TTL.
+        seen.retain(|_, at| now.duration_since(*at) < Duration::from_secs(6));
+        for event in events {
+            if seen.insert(event.id.clone(), now).is_none()
+                && !initial
+                && ids.contains(event.from.as_str())
+                && ids.contains(event.to.as_str())
+            {
+                self.flights.push((now, event));
+            }
+        }
+        changed || !self.flights.is_empty()
+    }
+
+    pub(super) fn render(
+        &self,
+        state: &State,
+        focus: &FocusHandle,
+        window: &mut Window,
+        _cx: &mut Context<Panel>,
+    ) -> AnyElement {
+        let t = Theme::global();
+        let mut view = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .track_focus(focus)
+            .text_size(px(11.))
+            .text_color(t.TEXT_DIM)
+            .child(
+                div()
+                    .px_4()
+                    .pt_4()
+                    .pb_2()
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.TEXT)
+                            .child("Swarm graph"),
+                    )
+                    .child(format!(
+                        "{} sessions · {} running",
+                        self.nodes.len(),
+                        self.nodes.iter().filter(|n| n.session.running).count()
+                    )),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .pb_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child("Context used   ·   Todos:")
+                    .child(div().text_color(gpui::rgb(0x40c899)).child("Done"))
+                    .child(div().text_color(gold()).child("In progress"))
+                    .child("Pending"),
+            );
+        if self.nodes.is_empty() {
+            return view
+                .child(div().p_4().child(if state.loaded {
+                    "Session unavailable"
+                } else {
+                    "Loading swarm…"
+                }))
+                .into_any_element();
+        }
+        let ids: HashMap<_, _> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.session.session_id.as_str(), i))
+            .collect();
+        let mut edges = Vec::new();
+        let mut inputs = vec![vec![]; self.nodes.len()];
+        for (i, n) in self.nodes.iter().enumerate() {
+            for (key, dependency) in n
+                .dependencies
+                .iter()
+                .map(|id| (id, true))
+                .chain(n.parent.iter().map(|id| (id, false)))
+            {
+                if let Some(&j) = ids.get(key.as_str())
+                    && i != j
+                    && !inputs[i].contains(&j)
+                {
+                    inputs[i].push(j);
+                    edges.push((j, i, dependency));
+                }
+            }
+        }
+        let rows = jcode_desktop_model::swarm_layout::tiers(&inputs);
+        let rings = self
+            .nodes
+            .iter()
+            .map(|n| n.session.todos.len().div_ceil(18))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let extra = (rings - 1) as f32 * 14.;
+        let cell = 200. + 2. * extra;
+        let pitch = 228. + 2. * extra;
+        let width = rows.iter().map(Vec::len).max().unwrap_or(1) as f32 * cell;
+        let height = (rows.len() - 1) as f32 * pitch + 178. + 2. * extra;
+        let mut positions = vec![(0., 0.); self.nodes.len()];
+        for (row, indices) in rows.iter().enumerate() {
+            for (col, &i) in indices.iter().enumerate() {
+                positions[i] = (
+                    width / 2. + (col as f32 - (indices.len() - 1) as f32 / 2.) * cell,
+                    row as f32 * pitch + 68. + extra,
+                );
+            }
+        }
+        let mut pulses = vec![];
+        for (start, event) in &self.flights {
+            let progress = if self.fixture {
+                0.47
+            } else {
+                start.elapsed().as_secs_f32() / FLIGHT
+            };
+            if progress >= 1. {
+                continue;
+            }
+            let (Some(&a), Some(&b)) = (ids.get(event.from.as_str()), ids.get(event.to.as_str()))
+            else {
+                continue;
+            };
+            if !self.fixture && pulses.is_empty() {
+                window.request_animation_frame();
+            }
+            let reverse = edges.iter().any(|&(x, y, _)| x == b && y == a);
+            if !reverse && !edges.iter().any(|&(x, y, _)| x == a && y == b) {
+                edges.push((a, b, false));
+            }
+            pulses.push(if reverse {
+                (b, a, 1. - progress, event.report)
+            } else {
+                (a, b, progress, event.report)
+            });
+        }
+        let mut plane = div().relative().flex_none().w(px(width)).h(px(height));
+        let centers = positions.clone();
+        plane = plane.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    for (i, j, dependency) in edges {
+                        let (x, y) = centers[i];
+                        let (u, v) = centers[j];
+                        // Bend long links around intervening tiers, not through their centers.
+                        let obstructed = centers.iter().any(|&(cx, cy)| {
+                            let p = (cy - y) / (v - y);
+                            p > 0. && p < 1. && (cx - x - (u - x) * p).abs() < 60. + extra
+                        });
+                        let bend = if obstructed {
+                            if x <= u { -cell * 0.42 } else { cell * 0.42 }
+                        } else if v != y && (u - x).abs() > 1. {
+                            (u - x).signum() * 44.
+                        } else {
+                            0.
+                        };
+                        let at = |p: f32| {
+                            bounds.origin
+                                + point(
+                                    px(x + (u - x) * p + bend * 4. * p * (1. - p)),
+                                    px(y + (v - y) * p),
+                                )
+                        };
+                        let mut line = PathBuilder::stroke(px(if dependency { 1.7 } else { 1.2 }));
+                        for k in 0..=48 {
+                            let p = at(k as f32 / 48.);
+                            if k == 0 || (!dependency && k % 3 == 0) {
+                                line.move_to(p)
+                            } else {
+                                line.line_to(p)
+                            }
+                        }
+                        if dependency {
+                            let angle = (v - y).atan2(u - x - 0.8 * bend);
+                            for side in [-0.52, 0.52] {
+                                line.move_to(at(0.6));
+                                line.line_to(
+                                    at(0.6)
+                                        - point(
+                                            px((angle + side).cos() * 9.),
+                                            px((angle + side).sin() * 9.),
+                                        ),
+                                );
+                            }
+                        }
+                        if let Ok(path) = line.build() {
+                            window.paint_path(
+                                path,
+                                if dependency {
+                                    t.ACCENT.opacity(0.85)
+                                } else {
+                                    t.TEXT_DIM.opacity(0.55)
+                                },
+                            );
+                        }
+                        for &(_, _, p, report) in
+                            pulses.iter().filter(|&&(a, b, _, _)| a == i && b == j)
+                        {
+                            let color = if report { gold() } else { cyan() };
+                            for (radius, alpha) in [(12., 0.12), (7., 0.32), (4., 1.)] {
+                                let d = point(px(radius), px(radius));
+                                window.paint_quad(
+                                    gpui::fill(
+                                        gpui::Bounds::from_corners(at(p) - d, at(p) + d),
+                                        color.opacity(alpha),
+                                    )
+                                    .corner_radii(px(radius)),
+                                );
+                            }
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+        for (i, n) in self.nodes.iter().enumerate() {
+            plane = plane.child(worker(i, n, positions[i], extra, state.opener.clone()));
+        }
+        view = view.child(
+            div()
+                .id("swarm-graph")
+                .debug_selector(|| "swarm-graph".into())
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .track_scroll(&state.scroll)
+                .child(
+                    div()
+                        .min_w_full()
+                        .w(px(width))
+                        .min_h_full()
+                        .h(px(height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(plane),
+                ),
+        );
+        view.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .px_4()
+                .py_3()
+                .gap_3()
+                .child("Arrow: dependency · Dashed: reports to")
+                .child(div().text_color(cyan()).child("Message"))
+                .child(div().text_color(gold()).child("Report"))
+                .child("Hover for details · Click to open"),
+        )
+        .into_any_element()
+    }
+}
+fn cyan() -> Rgba {
+    gpui::rgb(0x36c7e6)
+}
+fn gold() -> Rgba {
+    gpui::rgb(0xe9a846)
+}
+fn worker(
+    i: usize,
+    n: &Node,
+    (x, y): (f32, f32),
+    extra: f32,
+    opener: Option<SessionOpener>,
+) -> impl IntoElement {
+    let t = Theme::global();
+    let accent = if n.parent.is_none() {
+        gpui::rgb(0x9983f5)
+    } else if n.session.running {
+        cyan()
+    } else {
+        t.TEXT_DIM
+    };
+    let context = n
+        .context
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0., 100.));
+    let label = context
+        .map(|v| format!("{v:.0}%"))
+        .unwrap_or_else(|| "?".into());
+    let hint = format!(
+        "{} · {}",
+        n.session.title,
+        context
+            .map(|_| format!("{label} context used"))
+            .unwrap_or_else(|| "Context unavailable".into())
+    );
+    let target = n.session.as_unfinished();
+    let mut node = div().absolute().left(px(x)).top(px(y)).size(px(0.));
+    node = node.child(
+        div()
+            .id(("worker", i))
+            .absolute()
+            .left(px(-37.))
+            .top(px(-37.))
+            .size(px(74.))
+            .rounded_full()
+            .border_2()
+            .border_color(accent)
+            .bg(t.PANEL_BG)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|el| el.border_color(t.TEXT))
+            .tooltip(move |_, cx| cx.new(|_| MeterTooltip(hint.clone())).into())
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                if let Some(open) = &opener {
+                    open(target.clone(), window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        if let Some(percent) = context
+                            && percent > 0.
+                        {
+                            let half = (1. - percent / 50.).acos();
+                            let mut fill = PathBuilder::fill();
+                            for k in 0..=72 {
+                                let angle = PI / 2. - half + 2. * half * k as f32 / 72.;
+                                let p = bounds.center()
+                                    + point(px(34. * angle.cos()), px(34. * angle.sin()));
+                                if k == 0 {
+                                    fill.move_to(p)
+                                } else {
+                                    fill.line_to(p)
+                                }
+                            }
+                            fill.close();
+                            if let Ok(path) = fill.build() {
+                                window.paint_path(path, accent.opacity(0.46));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.TEXT)
+                    .child(label),
+            ),
+    );
+    for (k, todo) in n.session.todos.iter().enumerate() {
+        let ring = k / 18;
+        let count = (n.session.todos.len() - 18 * ring).min(18);
+        let angle = -PI / 2. + TAU * (k % 18) as f32 / count as f32;
+        let radius = 49. + ring as f32 * 14.;
+        let color = match todo.status.as_str() {
+            "completed" => gpui::rgb(0x40c899),
+            "in_progress" => gold(),
+            _ => t.TEXT_FAINT,
+        };
+        let hint = format!("{} · {}", todo.status.replace('_', " "), todo.content);
+        node = node.child(
+            div()
+                .id(gpui::SharedString::from(format!("todo-{i}-{k}")))
+                .absolute()
+                .left(px(radius * angle.cos() - 6.))
+                .top(px(radius * angle.sin() - 6.))
+                .size(px(12.))
+                .rounded_full()
+                .border_1()
+                .border_color(t.PANEL_BG)
+                .bg(color)
+                .hover(|el| el.border_color(t.TEXT))
+                .tooltip(move |_, cx| cx.new(|_| MeterTooltip(hint.clone())).into()),
+        );
+    }
+    let status = if n.session.running { "Running" } else { "Idle" };
+    node.child(
+        div()
+            .absolute()
+            .left(px(-82.))
+            .top(px(58. + extra))
+            .w(px(164.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .bg(t.PANEL_BG)
+                    .px_1()
+                    .text_color(t.TEXT)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(n.session.title.clone()),
+            )
+            .child(div().bg(t.PANEL_BG).px_1().child(format!(
+                "{status} · {}/{} done",
+                n.session.completed_todos(),
+                n.session.todos.len()
+            ))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_new_local_deliveries_animate_once() {
+        let nodes = State::screenshot(true).graph.unwrap().nodes;
+        let mut graph = Graph::default();
+        let event = |id: &str, to: &str| Flight {
+            id: id.into(),
+            from: "1".into(),
+            to: to.into(),
+            report: to == "0",
+        };
+        graph.refresh(nodes.clone(), vec![event("old", "0")]);
+        assert!(graph.flights.is_empty());
+        let events = vec![
+            event("old", "0"),
+            event("report", "0"),
+            event("message", "2"),
+            event("other", "7"),
+        ];
+        graph.refresh(nodes.clone(), events.clone());
+        graph.refresh(nodes.clone(), vec![]);
+        graph.refresh(nodes, events);
+        assert_eq!(graph.flights.len(), 2);
+        assert!(graph.flights[0].1.report);
+        assert!(!graph.flights[1].1.report);
+    }
+}

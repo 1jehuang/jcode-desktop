@@ -164,6 +164,31 @@ impl Workspace {
                 };
                 source.update(cx, |panel, cx| panel.workspace_command_notice(message, cx));
             }
+            WorkspaceCommand::GraphVis => {
+                let id = source.read(cx).session_id.clone();
+                if source.read(cx).is_pending_session() || harness::remote_host(&id).is_some() {
+                    source.update(cx, |panel, cx| {
+                        panel.workspace_command_notice(
+                            "The swarm graph needs a local session. Start or resume one first.",
+                            cx,
+                        )
+                    });
+                    return;
+                }
+                let target = format!("{}{id}", crate::panel::orchestration::GRAPH_PREFIX);
+                if let Some(index) = self
+                    .slots
+                    .iter()
+                    .position(|slot| !slot.closing && slot.panel.read(cx).session_id == target)
+                {
+                    self.set_active(index, cx);
+                    self.focus_active(window, cx);
+                    return;
+                }
+                let opener = self.orchestration_opener(cx);
+                let panel = cx.new(|cx| Panel::new_graph(id, opener, self.bridge.clone(), cx));
+                self.insert_spawned_panel(panel, window, cx);
+            }
             WorkspaceCommand::Fork(None) => {
                 if source.read(cx).can_fork() {
                     self.bridge.send(Command::Fork {

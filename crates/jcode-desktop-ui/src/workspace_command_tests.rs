@@ -201,3 +201,39 @@ fn workspace_resume_preserves_search_and_active_filter(cx: &mut gpui::TestAppCon
         })
     });
 }
+
+#[gpui::test]
+fn graphvis_opens_session_panel_without_replacing_chat(cx: &mut gpui::TestAppContext) {
+    let (bridge, commands) = harness::spawn_recording();
+    let (workspace, vcx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
+        workspace.bridge = bridge;
+        workspace.push_test_panel("source", cx);
+        workspace.restore_focus(window, cx);
+        workspace
+    });
+    while commands.try_recv().is_ok() {}
+    for _ in 0..2 {
+        vcx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let source = workspace.slots[0].panel.entity_id();
+                workspace.workspace_slash_command(
+                    &WorkspaceSlashCommand {
+                        source,
+                        content: "/graphvis".into(),
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(workspace.slots.len(), 2);
+                assert_eq!(workspace.active, 1);
+                assert_eq!(workspace.slots[0].panel.read(cx).session_id, "source");
+                assert_eq!(
+                    workspace.slots[1].panel.read(cx).session_id,
+                    "graphvis://source"
+                );
+            });
+        });
+    }
+    assert!(commands.try_recv().is_err());
+}

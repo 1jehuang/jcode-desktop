@@ -3,6 +3,7 @@
 pub(crate) enum WorkspaceCommand {
     Observe(String),
     Mirror(String),
+    GraphVis,
     Fork(Option<String>),
     Machines(Option<String>),
     Remote(String),
@@ -27,6 +28,8 @@ pub(crate) fn parse(content: &str) -> Option<WorkspaceCommand> {
     let (name, tail) = content.split_at(split);
     let tail = tail.trim();
     Some(match name {
+        "/graphvis" if tail.is_empty() => GraphVis,
+        "/graphvis" => Invalid("Usage: /graphvis"),
         "/observe" => Observe(tail.into()),
         "/splitview" | "/split-view" => Mirror(tail.into()),
         "/btw" if tail.is_empty() => Invalid("Usage: /btw <side question>"),

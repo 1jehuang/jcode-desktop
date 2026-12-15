@@ -1065,8 +1065,8 @@ impl Panel {
             todoist: (crate::harness::screenshot_mode() && fixture.as_deref() == Some("todos"))
                 .then(|| TodoistPanelState::fixture(80)),
             orchestration: (crate::harness::screenshot_mode()
-                && fixture.as_deref() == Some("orchestration"))
-            .then(orchestration::State::fixture),
+                && matches!(fixture.as_deref(), Some("orchestration" | "graphvis")))
+            .then(|| orchestration::State::screenshot(fixture.as_deref() == Some("graphvis"))),
             recovery_picker_open: false,
             model_picker_open: false,
             focus_pending: false,

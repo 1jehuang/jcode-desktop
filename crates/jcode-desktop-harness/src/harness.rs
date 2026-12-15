@@ -20,6 +20,8 @@ use jcode_sdk::{ApiEvent, ConnectOptions, JcodeClient, LaunchOptions, SessionInf
 #[path = "harness_spawn.rs"]
 mod spawn_profile;
 
+pub mod swarm_traffic;
+
 #[path = "remote.rs"]
 mod remote;
 
