@@ -356,11 +356,13 @@ impl Panel {
                             |(index, prompt)| {
                                 let number = sent + index + 1;
                                 let (visible, _) = super::voice::tag::strip(&prompt.content);
-                                let label = match prompt.images.len() {
-                                    0 => visible.into_owned(),
-                                    1 => format!("{visible} · 1 image"),
-                                    n => format!("{visible} · {n} images"),
-                                };
+                                let label =
+                                    match jcode_desktop_model::prompt_media::attachment_count(
+                                        prompt.images.iter().map(|(mime, _)| mime.as_str()),
+                                    ) {
+                                        None => visible.into_owned(),
+                                        Some(count) => format!("{visible} · {count}"),
+                                    };
                                 let text = gpui::StyledText::new(label);
                                 let layout = text.layout().clone();
                                 div()

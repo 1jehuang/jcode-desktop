@@ -21,15 +21,15 @@ const DOCK_FADE: f32 = 28.;
 /// Opacity of the veil behind the composer. High enough that history behind
 /// the controls is a quiet hint, never competing with the draft.
 const DOCK_VEIL_ALPHA: f32 = 0.86;
-/// Right padding the input reserves so text never runs under the voice
-/// button. Linux shows a single-glyph keycap; other platforms spell out the
-/// chord, so their button is wider.
+/// Right padding reserves room for both the attachment and voice buttons.
+/// Extra space for the attachment pill includes the gap between controls.
+const ATTACHMENT_SPACE: f32 = TAB_HEIGHT + 4.;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(super) const VOICE_TRAILING_SPACE: f32 = 44.;
+pub(super) const VOICE_TRAILING_SPACE: f32 = 44. + ATTACHMENT_SPACE;
 #[cfg(target_os = "macos")]
-pub(super) const VOICE_TRAILING_SPACE: f32 = 52.;
+pub(super) const VOICE_TRAILING_SPACE: f32 = 52. + ATTACHMENT_SPACE;
 #[cfg(target_os = "windows")]
-pub(super) const VOICE_TRAILING_SPACE: f32 = 128.;
+pub(super) const VOICE_TRAILING_SPACE: f32 = 128. + ATTACHMENT_SPACE;
 
 impl Panel {
     /// Prompt input with its pill row below. Every composer location
@@ -289,8 +289,7 @@ impl Panel {
             .children(strips)
             .children(self.render_provider_picker(window, cx))
             .child(
-                // The voice button floats inside the input's right edge. The
-                // input reserves matching trailing space for it.
+                // Reserve matching trailing space for both composer controls.
                 div()
                     .relative()
                     .w_full()
@@ -304,6 +303,31 @@ impl Panel {
                             .right(px(VOICE_INSET))
                             .flex()
                             .items_center()
+                            .gap_1()
+                            .when(!self.demo, |el| {
+                                el.child(
+                                    composer_pill("attach-files")
+                                        .flex_none()
+                                        .w(px(TAB_HEIGHT))
+                                        .px_0()
+                                        .justify_center()
+                                        .text_size(px(16.))
+                                        .child("+")
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| {
+                                                super::usage::MeterTooltip(
+                                                    "Attach images, videos (up to 16 MiB), or file paths".into(),
+                                                )
+                                            }).into()
+                                        })
+                                        .on_click(cx.listener(|panel, _, window, cx| {
+                                            panel.input.update(cx, |input, cx| {
+                                                input.choose_files(window, cx)
+                                            });
+                                            cx.stop_propagation();
+                                        })),
+                                )
+                            })
                             .child(self.render_voice_tab(cx)),
                     ),
             )

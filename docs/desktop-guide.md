@@ -39,6 +39,18 @@ The local directory behavior below applies when **This computer** is the default
 - **Super+Q** closes the focused panel, not the application. **Ctrl+Shift+W**
   is its non-Super alias. Ctrl+W remains word deletion in the composer.
 
+## Attach a video
+
+Choose a model that accepts video. Click **+** next to the microphone in the
+composer, or drag a file onto the chat. Check the video filename, add a question
+if you like, and press **Enter** to send or **Ctrl+Enter** to queue. Click the
+attachment to remove it before sending.
+
+Desktop attaches the original file, not a local path or still frames. Each
+video can be up to **16 MiB**. Desktop recognizes MP4, M4V, MOV, WebM, MKV,
+AVI, MPEG/MPG, 3GP, FLV, and WMV. Model support varies by format. Larger or
+unreadable videos show a notice and are not attached.
+
 ## Agent-created document panels
 
 Ask your agent to open a document with the `panel` tool. `action: "spawn"` (the

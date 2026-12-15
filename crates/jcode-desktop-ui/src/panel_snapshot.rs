@@ -58,12 +58,7 @@ impl Panel {
         for item in &mut self.items {
             if let Item::Image(image) = item {
                 // GPU/image-cache handles never cross the plugin boundary.
-                image.preview = TranscriptImage::new(
-                    image.media_type.clone(),
-                    image.data.clone(),
-                    image.label.clone(),
-                )
-                .preview;
+                image.preview = TranscriptImage::preview(&image.media_type, &image.data);
             }
         }
         self.streaming_text = snapshot.streaming_text;

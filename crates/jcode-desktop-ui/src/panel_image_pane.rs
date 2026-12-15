@@ -2,23 +2,23 @@
 //! pane mode replaces large inline previews with compact navigation links.
 use super::*;
 
+fn is_browser_image(item: &Item) -> bool {
+    matches!(item, Item::Image(image) if !image.is_video())
+}
+
 impl Panel {
     pub(super) fn session_image_indices(&self) -> Vec<usize> {
         self.items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| matches!(item, Item::Image(_)).then_some(index))
+            .filter_map(|(index, item)| is_browser_image(item).then_some(index))
             .collect()
     }
 
     pub(super) fn selected_session_image_index(&self) -> Option<usize> {
         self.image_pane_selected
-            .filter(|index| matches!(self.items.get(*index), Some(Item::Image(_))))
-            .or_else(|| {
-                self.items
-                    .iter()
-                    .rposition(|item| matches!(item, Item::Image(_)))
-            })
+            .filter(|index| self.items.get(*index).is_some_and(is_browser_image))
+            .or_else(|| self.items.iter().rposition(is_browser_image))
     }
 
     pub(super) fn set_image_pane_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -34,7 +34,7 @@ impl Panel {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let has_images = self.items.iter().any(|item| matches!(item, Item::Image(_)));
+        let has_images = self.items.iter().any(is_browser_image);
         if !has_images && !self.image_pane_open {
             return None;
         }

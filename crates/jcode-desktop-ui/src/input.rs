@@ -211,8 +211,8 @@ pub struct PromptInput {
     submission_enabled: bool,
     pending_session: bool,
     spacious: bool,
-    /// Right padding reserved for a control the host floats inside the box
-    /// (the chat composer's voice button).
+    /// Right padding reserved for controls the host floats inside the box
+    /// (the chat composer's file picker and voice button).
     trailing_inset: f32,
     /// False when a host container draws the box (onboarding email tab).
     chrome: bool,
@@ -387,7 +387,7 @@ struct Attachment {
     media_type: String,
     encoded: String,
     label: SharedString,
-    preview: Arc<gpui::Image>,
+    preview: Option<Arc<gpui::Image>>,
     bounds: paste_preview::MeasuredBounds,
 }
 
@@ -417,7 +417,53 @@ pub struct AttachmentSnapshot {
     pub label: String,
 }
 
+impl Attachment {
+    /// Reconstruct both persisted drafts and recalled queued prompts. Only
+    /// images get a GPUI preview. Video payloads remain opaque base64.
+    fn restore(snapshot: AttachmentSnapshot) -> Option<Self> {
+        let AttachmentSnapshot {
+            media_type,
+            encoded,
+            label,
+        } = snapshot;
+        let preview = if media_type.starts_with("video/") {
+            let max = jcode_desktop_model::prompt_media::MAX_VIDEO_BYTES as usize;
+            if encoded.is_empty() || encoded.len() > base64::encoded_len(max, true)? {
+                return None;
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&encoded)
+                .ok()?;
+            if bytes.len() > max {
+                return None;
+            }
+            None
+        } else {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&encoded)
+                .ok()?;
+            Some(preview_image(&media_type, bytes)?)
+        };
+        Some(Self {
+            media_type,
+            encoded,
+            label: label.into(),
+            preview,
+            bounds: Default::default(),
+        })
+    }
+}
+
 impl PromptInput {
+    fn update_attachment_count(&mut self) {
+        self.attachment_notice = jcode_desktop_model::prompt_media::attachment_count(
+            self.attachments
+                .iter()
+                .map(|attachment| attachment.media_type.as_str()),
+        )
+        .map(|count| format!("{count} attached").into());
+    }
+
     pub fn snapshot(&self) -> PromptInputSnapshot {
         // A transient picker must never replace the user's persisted draft.
         let (content, attachments) = self
@@ -466,26 +512,10 @@ impl PromptInput {
         self.attachments = snapshot
             .attachments
             .into_iter()
-            .filter_map(|attachment| {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(&attachment.encoded)
-                    .ok()?;
-                let preview = preview_image(&attachment.media_type, bytes)?;
-                Some(Attachment {
-                    media_type: attachment.media_type,
-                    encoded: attachment.encoded,
-                    label: attachment.label.into(),
-                    preview,
-                    bounds: Default::default(),
-                })
-            })
+            .filter_map(Attachment::restore)
             .collect();
         self.attachment_preview = None;
-        self.attachment_notice = match self.attachments.len() {
-            0 => None,
-            1 => Some("1 image attached".into()),
-            count => Some(format!("{count} images attached").into()),
-        };
+        self.update_attachment_count();
         self.marked_range = None;
         self.undo.clear();
         self.redo.clear();
@@ -498,11 +528,7 @@ impl PromptInput {
         }
         self.attachments.remove(index);
         self.attachment_preview = None;
-        self.attachment_notice = match self.attachments.len() {
-            0 => None,
-            1 => Some("1 image attached".into()),
-            count => Some(format!("{count} images attached").into()),
-        };
+        self.update_attachment_count();
         cx.notify();
     }
 
@@ -959,7 +985,17 @@ impl PromptInput {
             }
         }
         let content = if content.is_empty() {
-            "[image]".to_string()
+            let videos = self
+                .attachments
+                .iter()
+                .filter(|a| a.media_type.starts_with("video/"))
+                .count();
+            match videos {
+                0 => "[image]",
+                n if n == self.attachments.len() => "[video]",
+                _ => "[image] [video]",
+            }
+            .to_string()
         } else {
             content
         };
@@ -1058,15 +1094,12 @@ impl PromptInput {
         self.attachments.push(Attachment {
             media_type: image.media_type,
             encoded: base64::engine::general_purpose::STANDARD.encode(image.bytes),
-            label: label.clone().into(),
-            preview,
+            label: label.into(),
+            preview: Some(preview),
             bounds: Default::default(),
         });
         self.attachment_preview = Some(paste_preview::Preview::new(self.attachments.len() - 1));
-        self.attachment_notice = Some(match self.attachments.len() {
-            1 => format!("image attached ({label})").into(),
-            count => format!("{count} images attached").into(),
-        });
+        self.update_attachment_count();
         cx.notify();
     }
 
@@ -1407,23 +1440,20 @@ impl PromptInput {
             format!("{draft}\n\n{content}")
         };
         for (media_type, encoded) in images {
-            let Some(bytes) = base64::engine::general_purpose::STANDARD
-                .decode(&encoded)
-                .ok()
-            else {
-                continue;
+            let label = if media_type.starts_with("video/") {
+                media_type.clone()
+            } else {
+                format!("image {}", self.attachments.len() + 1)
             };
-            let Some(preview) = preview_image(&media_type, bytes) else {
-                continue;
-            };
-            self.attachments.push(Attachment {
-                label: format!("image {}", self.attachments.len() + 1).into(),
+            if let Some(attachment) = Attachment::restore(AttachmentSnapshot {
                 media_type,
                 encoded,
-                preview,
-                bounds: Default::default(),
-            });
+                label,
+            }) {
+                self.attachments.push(attachment);
+            }
         }
+        self.update_attachment_count();
         self.set_content(merged, cx);
     }
 
@@ -2258,59 +2288,76 @@ impl Render for PromptInput {
                 .as_ref()
                 .map(|preview| preview.index)
         });
-        let attachments = self.attachments.iter().enumerate().map(|(index, image)| {
-            div()
-                .id(("attachment", index))
-                .max_w_full()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_1()
-                .rounded_md()
-                .p_1()
-                .bg(Theme::global().USER_BG)
-                .text_size(px(11.0))
-                .text_color(Theme::global().TEXT_DIM)
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(px(64.0))
-                        .h(px(52.0))
-                        .child(
-                            img(crate::image_cache::source(image.preview.clone()))
-                                .size_full()
-                                .opacity(if preview_index == Some(index) {
-                                    0.0
-                                } else {
-                                    1.0
-                                })
-                                .object_fit(gpui::ObjectFit::Contain)
-                                .rounded_sm(),
-                        )
-                        .child(paste_preview::bounds_marker(image.bounds.clone())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().truncate().child(image.label.clone()))
-                        .child(
+        let attachments = self
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(index, attachment)| {
+                let label =
+                    if attachment.preview.is_none() && crate::config::display().screenshot_mode {
+                        attachment.media_type.clone().into()
+                    } else {
+                        attachment.label.clone()
+                    };
+                div()
+                    .id(("attachment", index))
+                    .max_w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .p_1()
+                    .bg(Theme::global().USER_BG)
+                    .text_size(px(11.0))
+                    .text_color(Theme::global().TEXT_DIM)
+                    .when(attachment.preview.is_none(), |el| {
+                        el.debug_selector(|| "video-attachment".into())
+                            .rounded_full()
+                            .px_3()
+                            .child("Video")
+                    })
+                    .when_some(attachment.preview.clone(), |el, preview| {
+                        el.rounded_md().child(
                             div()
-                                .text_color(Theme::global().TEXT_FAINT)
-                                .child("remove ×"),
-                        ),
-                )
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        this.remove_attachment(index, cx);
-                    }),
-                )
-        });
+                                .relative()
+                                .flex_none()
+                                .w(px(64.0))
+                                .h(px(52.0))
+                                .child(
+                                    img(crate::image_cache::source(preview))
+                                        .size_full()
+                                        .opacity(if preview_index == Some(index) {
+                                            0.0
+                                        } else {
+                                            1.0
+                                        })
+                                        .object_fit(gpui::ObjectFit::Contain)
+                                        .rounded_sm(),
+                                )
+                                .child(paste_preview::bounds_marker(attachment.bounds.clone())),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().truncate().child(label))
+                            .child(
+                                div()
+                                    .text_color(Theme::global().TEXT_FAINT)
+                                    .child("remove ×"),
+                            ),
+                    )
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.remove_attachment(index, cx);
+                        }),
+                    )
+            });
         div()
             .debug_selector(|| "prompt-input".into())
             .children(attachment_overlay)
@@ -2476,6 +2523,9 @@ impl Render for PromptInput {
                         .gap_1()
                         .px_2()
                         .pt_2()
+                        .when(self.trailing_inset > 0., |el| {
+                            el.pr(px(self.trailing_inset))
+                        })
                         .children(attachments),
                 )
             })
@@ -2487,6 +2537,9 @@ impl Render for PromptInput {
                         div()
                             .debug_selector(|| "composer-notice".into())
                             .px_3()
+                            .when(self.trailing_inset > 0., |el| {
+                                el.pr(px(self.trailing_inset))
+                            })
                             .pt_1()
                             .text_size(px(10.0))
                             .text_color(Theme::global().TEXT_FAINT)
@@ -2795,7 +2848,7 @@ mod tests {
                     media_type: "image/png".into(),
                     encoded: "cG5n".into(),
                     label: "4×3".into(),
-                    preview: preview_image("image/png", Vec::new()).unwrap(),
+                    preview: preview_image("image/png", Vec::new()),
                     bounds: Default::default(),
                 });
                 let previous_edits = input.undo.len();
@@ -2829,7 +2882,7 @@ mod tests {
                 media_type: "image/png".into(),
                 encoded: "cG5n".into(),
                 label: "4×3".into(),
-                preview: preview_image("image/png", Vec::new()).unwrap(),
+                preview: preview_image("image/png", Vec::new()),
                 bounds: Default::default(),
             });
             for selected in [false, true] {
@@ -3303,7 +3356,7 @@ mod tests {
                 media_type: "image/png".into(),
                 encoded: "cG5n".into(),
                 label: "4×3".into(),
-                preview: preview_image("image/png", Vec::new()).unwrap(),
+                preview: preview_image("image/png", Vec::new()),
                 bounds: Default::default(),
             });
             input.set_submission_enabled(false, cx);
@@ -3505,7 +3558,7 @@ mod tests {
                     media_type: "image/png".into(),
                     encoded: "cG5n".into(),
                     label: "4×3".into(),
-                    preview: preview_image("image/png", Vec::new()).unwrap(),
+                    preview: preview_image("image/png", Vec::new()),
                     bounds: Default::default(),
                 });
                 window.focus(&input.focus_handle, cx);
@@ -3539,7 +3592,7 @@ mod tests {
                         media_type: "image/png".into(),
                         encoded: "cG5n".into(),
                         label: label.into(),
-                        preview: preview_image("image/png", Vec::new()).unwrap(),
+                        preview: preview_image("image/png", Vec::new()),
                         bounds: Default::default(),
                     });
                 }

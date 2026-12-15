@@ -142,7 +142,7 @@ impl PromptInput {
                     .child("Screenshot attached"),
             )
             .child(
-                img(crate::image_cache::source(attachment.preview.clone()))
+                img(crate::image_cache::source(attachment.preview.clone()?))
                     .debug_selector(|| "paste-image-preview-content".into())
                     .w_full()
                     .flex_1()

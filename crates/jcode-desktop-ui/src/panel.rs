@@ -389,16 +389,22 @@ pub struct TranscriptImage {
 }
 
 impl TranscriptImage {
+    fn is_video(&self) -> bool {
+        self.media_type.starts_with("video/")
+    }
+
+    fn preview(media_type: &str, data: &str) -> Option<Arc<gpui::Image>> {
+        // Check the MIME type first. Video bytes stay encoded for transport
+        // and recovery, without entering the image decoder or cache.
+        let format = gpui::ImageFormat::from_mime_type(media_type)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?;
+        Some(crate::image_cache::encoded(format, bytes))
+    }
+
     fn new(media_type: String, data: String, label: Option<String>) -> Self {
-        let preview = base64::engine::general_purpose::STANDARD
-            .decode(&data)
-            .ok()
-            .and_then(|bytes| {
-                Some(crate::image_cache::encoded(
-                    gpui::ImageFormat::from_mime_type(&media_type)?,
-                    bytes,
-                ))
-            });
+        let preview = Self::preview(&media_type, &data);
         Self {
             media_type,
             data,
@@ -3793,6 +3799,16 @@ impl Panel {
                 self.render_auto_poke_notice(index, text, window, cx)
             }
             Item::User(text) => self.render_user_prompt(index, text, false, window, cx),
+            Item::Image(image) if image.is_video() => div()
+                .debug_selector(|| "transcript-video".into())
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .text_size(px(11.))
+                .text_color(Theme::global().TEXT_DIM)
+                .bg(Theme::global().USER_BG)
+                .child(format!("Video attachment · {}", image.media_type))
+                .into_any_element(),
             Item::Image(image) => {
                 if self.image_pane_open && !display.screenshot_mode {
                     return self.render_image_pane_link(index, image, cx);
@@ -5257,8 +5273,7 @@ impl Render for Panel {
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .key_context("ChatPanel")
-            // Files dragged in from the file manager: images attach like a
-            // paste, other files are referenced by path in the prompt.
+            // Attach images and videos inline, reference other files by path.
             .when(!self.transcript_only && !self.demo, |el| {
                 el.drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
                     style.bg(Theme::global().SELECTION)

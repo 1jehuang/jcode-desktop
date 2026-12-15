@@ -1,46 +1,8 @@
-//! Files dragged in from the system file manager.
-//!
-//! Images attach to the prompt exactly like a pasted screenshot, so the model
-//! sees them. Every other path (source files, folders, PDFs) is inserted into
-//! the prompt text, where the agent reads it with its own file tools. That
-//! avoids uploading large or binary files the model cannot use directly.
+//! Files selected in the native picker or dragged in from the file manager.
+//! Images and videos attach inline. Other files are inserted as path references.
 use super::*;
-use std::path::{Path, PathBuf};
-
-/// Largest image attached inline. Bigger files are referenced by path.
-const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct DropPlan {
-    pub images: Vec<PathBuf>,
-    pub paths: Vec<PathBuf>,
-}
-
-pub(crate) fn image_media_type(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    Some(match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        _ => return None,
-    })
-}
-
-/// Decide which dropped paths become image attachments.
-pub(crate) fn plan(paths: &[PathBuf], size_of: impl Fn(&Path) -> Option<u64>) -> DropPlan {
-    let mut plan = DropPlan::default();
-    for path in paths {
-        let small_image = image_media_type(path).is_some()
-            && size_of(path).is_some_and(|size| size <= MAX_IMAGE_BYTES);
-        if small_image {
-            plan.images.push(path.clone());
-        } else {
-            plan.paths.push(path.clone());
-        }
-    }
-    plan
-}
+use jcode_desktop_model::prompt_media::{self, PromptFile};
+use std::path::PathBuf;
 
 /// Prompt text for referenced paths. Paths with spaces are quoted.
 pub(crate) fn path_text(paths: &[PathBuf]) -> String {
@@ -59,26 +21,60 @@ pub(crate) fn path_text(paths: &[PathBuf]) -> String {
 }
 
 impl PromptInput {
-    /// Handle a platform file drop on the prompt or its panel.
+    pub(crate) fn choose_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn_in(window, async move |input, cx| {
+            let result = selection.await;
+            let _ = input.update_in(cx, |input, window, cx| match result {
+                Ok(Ok(Some(paths))) => input.drop_files(&paths, window, cx),
+                Ok(Ok(None)) => {}
+                _ => {
+                    input.attachment_notice =
+                        Some("File picker unavailable. Drag files here instead.".into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn drop_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        let plan = plan(paths, |path| std::fs::metadata(path).ok().map(|m| m.len()));
-        let mut failed = Vec::new();
-        for path in &plan.images {
-            let image = std::fs::read(path)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| {
-                    crate::clipboard_image::from_bytes(
-                        image_media_type(path).unwrap_or("image/png").into(),
-                        bytes,
-                    )
-                });
-            match image {
-                Ok(image) => self.attach_image(image, cx),
-                Err(_) => failed.push(path.clone()),
+        if self.model_menu_draft.is_some() {
+            self.close_model_menu(cx);
+        }
+        let mut referenced = Vec::new();
+        let mut error = None;
+        let before = self.attachments.len();
+        for path in paths {
+            match prompt_media::load(path) {
+                PromptFile::Video {
+                    media_type,
+                    encoded,
+                } => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.attachments.push(Attachment {
+                        media_type: media_type.into(),
+                        encoded,
+                        label: name.into_owned().into(),
+                        preview: None,
+                        bounds: Default::default(),
+                    });
+                }
+                PromptFile::RejectedVideo(reason) => error = Some(reason),
+                PromptFile::Image { media_type, bytes } => {
+                    match crate::clipboard_image::from_bytes(media_type.into(), bytes) {
+                        Ok(image) => self.attach_image(image, cx),
+                        Err(_) => referenced.push(path.clone()),
+                    }
+                }
+                PromptFile::Path => referenced.push(path.clone()),
             }
         }
-        // Unreadable images still reach the agent as paths.
-        let referenced: Vec<PathBuf> = plan.paths.into_iter().chain(failed).collect();
         if !referenced.is_empty() {
             let mut text = path_text(&referenced);
             let before = self.content[..self.cursor_offset()].chars().next_back();
@@ -87,12 +83,16 @@ impl PromptInput {
             }
             text.push(' ');
             self.replace_text_in_range(None, &text, window, cx);
-            if plan.images.is_empty() {
-                self.attachment_notice = Some(match referenced.len() {
-                    1 => "file path added".into(),
-                    count => format!("{count} file paths added").into(),
-                });
-            }
+        }
+        if let Some(reason) = error {
+            self.attachment_notice = Some(reason.into());
+        } else if self.attachments.len() != before {
+            self.update_attachment_count();
+        } else if !referenced.is_empty() {
+            self.attachment_notice = Some(match referenced.len() {
+                1 => "file path added".into(),
+                count => format!("{count} file paths added").into(),
+            });
         }
         window.focus(&self.focus_handle.clone(), cx);
         cx.notify();
@@ -103,43 +103,45 @@ impl PromptInput {
 mod tests {
     use super::*;
 
-    #[test]
-    fn small_images_attach_and_everything_else_is_referenced() {
-        let paths = [
-            PathBuf::from("/tmp/shot.PNG"),
-            PathBuf::from("/tmp/photo.jpeg"),
-            PathBuf::from("/tmp/huge.png"),
-            PathBuf::from("/tmp/notes.md"),
-            PathBuf::from("/tmp/project"),
-        ];
-        let plan = plan(&paths, |path| {
-            Some(if path.ends_with("huge.png") {
-                MAX_IMAGE_BYTES + 1
-            } else {
-                1024
-            })
+    #[gpui::test]
+    fn oversized_video_is_not_sent_as_a_path_and_existing_video_can_be_removed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("short.mp4");
+        std::fs::write(&good, b"clip").unwrap();
+        let large = dir.path().join("long.mp4");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(prompt_media::MAX_VIDEO_BYTES + 1)
+            .unwrap();
+        let (input, vcx) = cx.add_window_view(|_, cx| {
+            PromptInput::new(cx, "test", |_, _, _, _| panic!("no prompt expected"))
         });
-        assert_eq!(
-            plan.images,
-            vec![
-                PathBuf::from("/tmp/shot.PNG"),
-                PathBuf::from("/tmp/photo.jpeg")
-            ]
-        );
-        assert_eq!(
-            plan.paths,
-            vec![
-                PathBuf::from("/tmp/huge.png"),
-                PathBuf::from("/tmp/notes.md"),
-                PathBuf::from("/tmp/project")
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_images_are_referenced_not_dropped() {
-        let plan = plan(&[PathBuf::from("/gone/a.png")], |_| None);
-        assert_eq!(plan.paths, vec![PathBuf::from("/gone/a.png")]);
+        input.update_in(vcx, |input, window, cx| {
+            input.set_content("keep this draft".into(), cx);
+            input.drop_files(&[large, good], window, cx);
+            assert_eq!(input.content.as_ref(), "keep this draft");
+            assert_eq!(input.attachments.len(), 1);
+            assert_eq!(input.attachments[0].media_type, "video/mp4");
+            assert!(input.attachments[0].preview.is_none());
+            assert!(
+                input
+                    .attachment_notice
+                    .as_deref()
+                    .unwrap()
+                    .contains("16 MiB")
+            );
+        });
+        vcx.run_until_parked();
+        let chip = vcx.debug_bounds("video-attachment").unwrap();
+        vcx.simulate_click(chip.center(), gpui::Modifiers::default());
+        vcx.run_until_parked();
+        input.read_with(vcx, |input, _| {
+            assert!(input.attachments.is_empty());
+            assert!(input.attachment_notice.is_none());
+            assert_eq!(input.content.as_ref(), "keep this draft");
+        });
     }
 
     #[test]

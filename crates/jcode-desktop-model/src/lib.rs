@@ -13,5 +13,6 @@ pub mod friendly_error;
 pub mod learning;
 pub mod pdf_render;
 pub mod platform_dirs;
+pub mod prompt_media;
 pub mod swarm_layout;
 pub mod todoist;
