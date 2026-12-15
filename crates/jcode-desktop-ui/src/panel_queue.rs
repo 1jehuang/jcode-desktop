@@ -318,6 +318,8 @@ impl Panel {
             return None;
         }
         let theme = Theme::global();
+        let background = theme.USER_BG.blend(gpui::rgb(0x42b7cb).opacity(0.22));
+        let connecting = self.is_pending_session() || self.prompt_queue.waiting_for_connection;
         Some(
             div()
                 .id("prompt-queue")
@@ -327,24 +329,14 @@ impl Panel {
                 .flex_col()
                 .gap_2()
                 .min_w_0()
-                .mx_2()
-                .p_2()
-                .rounded_md()
-                .bg(theme.TOOL_BG)
-                .text_size(px(12.))
-                .child(
-                    div()
-                        .text_color(theme.TEXT_DIM)
-                        .child(if self.prompt_queue.paused {
-                            "Queue paused · waiting prompts are preserved"
-                        } else if self.is_pending_session()
-                            || self.prompt_queue.waiting_for_connection
-                        {
-                            "Queued · sends when connected"
-                        } else {
-                            "Queued · sends after this response"
-                        }),
-                )
+                .when(connecting && !self.prompt_queue.paused, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.TEXT_DIM)
+                            .child("Queued · sends when connected"),
+                    )
+                })
                 .child(
                     div()
                         .id("prompt-queue-items")
@@ -356,27 +348,58 @@ impl Panel {
                         .overflow_y_scroll()
                         .children(self.prompt_queue.prompts.iter().enumerate().map(
                             |(index, prompt)| {
-                                let label = if prompt.images.is_empty() {
-                                    prompt.content.clone()
-                                } else {
-                                    format!("{} · {} image(s)", prompt.content, prompt.images.len())
+                                let (visible, _) = super::voice::tag::strip(&prompt.content);
+                                let label = match prompt.images.len() {
+                                    0 => visible.into_owned(),
+                                    1 => format!("{visible} · 1 image"),
+                                    n => format!("{visible} · {n} images"),
                                 };
+                                let text = gpui::StyledText::new(label);
+                                let layout = text.layout().clone();
                                 div()
                                     .debug_selector(move || format!("queued-prompt-{index}").into())
                                     .flex()
                                     .flex_none()
                                     .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .py_1()
+                                    .items_start()
+                                    .gap(px(6.))
                                     .child(
                                         div()
                                             .flex_none()
-                                            .min_w(px(20.))
-                                            .text_color(theme.TEXT_DIM)
-                                            .child(format!("{}.", index + 1)),
+                                            .mt(px(4.))
+                                            .size(px(20.))
+                                            .rounded_full()
+                                            .bg(background)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                gpui::svg()
+                                                    .data(include_bytes!(
+                                                        "../../../assets/icons/queue-clock.svg"
+                                                    )
+                                                        as &'static [u8])
+                                                    .size(px(13.))
+                                                    .text_color(theme.TEXT_USER),
+                                            ),
                                     )
-                                    .child(div().flex_1().min_w_0().truncate().child(label))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px_2()
+                                            .py_1()
+                                            .line_height(gpui::relative(1.55))
+                                            .line_clamp(3)
+                                            .text_ellipsis()
+                                            .overflow_hidden()
+                                            .text_color(theme.TEXT_USER)
+                                            .child(crate::prompt_background::wrap(
+                                                text.into_any_element(),
+                                                layout,
+                                                background,
+                                            )),
+                                    )
                                     .child(queue_action(
                                         "send-queued-prompt",
                                         index,
@@ -401,7 +424,13 @@ impl Panel {
                         div()
                             .id("resume-prompt-queue")
                             .cursor_pointer()
-                            .child("Resume queue")
+                            .self_start()
+                            .rounded_full()
+                            .bg(theme.QUOTE_BG)
+                            .px_2()
+                            .py_1()
+                            .text_size(px(12.))
+                            .child("Queue paused · Resume queue")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prompt_queue.paused = false;
                                 this.send_queued_prompts(cx);
@@ -429,7 +458,8 @@ fn queue_action(
         .items_center()
         .justify_center()
         .size(px(22.))
-        .rounded_sm()
+        .mt(px(3.))
+        .rounded_full()
         .cursor_pointer()
         .hover(|el| el.bg(theme.QUOTE_BG))
         .child(
