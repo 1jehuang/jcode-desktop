@@ -6,7 +6,9 @@ use crate::harness::{
 };
 use crate::panel::usage::MeterTooltip;
 use gpui::{AnyElement, FocusHandle, PathBuilder, Rgba, canvas, point};
+use jcode_desktop_motion::Track;
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     f32::consts::{PI, TAU},
     time::{Instant, SystemTime},
@@ -20,8 +22,27 @@ fn pulse_radius(tokens: Option<usize>) -> f32 {
     tokens.map_or(4., |n| (2.5 + 0.24 * (n as f32).sqrt()).min(13.))
 }
 
+// Keep presentation state separate from the historical snapshots. Replay can
+// change several times during a single glide, including changing node order.
+#[derive(Default)]
+struct Motion {
+    plane: Option<Track<3>>,
+    workers: HashMap<String, WorkerMotion>,
+    bends: HashMap<(String, String), Track<1>>,
+}
+
+struct WorkerMotion {
+    node: Node,
+    center: (f32, f32),
+    pose: Track<4>, // center, fill percentage, visibility
+    orbits: Vec<Track<3>>,
+}
+
+const GLIDE: Duration = Duration::from_millis(320);
+
 #[derive(Default)]
 pub(super) struct Graph {
+    motion: RefCell<Motion>,
     nodes: Vec<Node>,
     seen: Option<HashMap<String, Instant>>,
     flights: Vec<(Instant, Flight)>,
@@ -466,33 +487,139 @@ impl Graph {
                 (a, b, progress, (event.report, event.estimated_tokens))
             });
         }
+        let now = Instant::now();
+        let mut motion = self.motion.borrow_mut();
+        if cx.reduce_motion() || crate::config::get().appearance.reduce_motion {
+            *motion = Motion::default();
+        }
+        let initial = motion.plane.is_none();
+        let mut moving = false;
+        let size = [width, height, extra];
+        let [width, height, label_extra] = motion
+            .plane
+            .get_or_insert_with(|| Track::new(size, GLIDE))
+            .advance(size, now, &mut moving);
         let mut plane = div().relative().flex_none().w(px(width)).h(px(height));
-        let centers = positions.clone();
+        let mut centers = Vec::with_capacity(nodes.len());
+        let mut workers = Vec::new();
+        let mut visibility = Vec::new();
+        for (i, n) in nodes.iter().enumerate() {
+            let (x, y) = positions[i];
+            let fill = n
+                .context
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.)
+                .clamp(0., 100.);
+            let origin = n
+                .parent
+                .as_ref()
+                .and_then(|id| motion.workers.get(id))
+                .map(|w| w.center)
+                .unwrap_or((x, y));
+            let worker_motion = motion
+                .workers
+                .entry(n.session.session_id.clone())
+                .or_insert_with(|| WorkerMotion {
+                    node: n.clone(),
+                    pose: Track::new(
+                        if initial {
+                            [x, y, fill, 1.]
+                        } else {
+                            [origin.0, origin.1, 0., 0.]
+                        },
+                        GLIDE,
+                    ),
+                    orbits: Vec::new(),
+                    center: (origin.0, origin.1),
+                });
+            if worker_motion.node != *n {
+                worker_motion.node = n.clone();
+            }
+            let pose = worker_motion
+                .pose
+                .advance([x, y, fill, 1.], now, &mut moving);
+            worker_motion.center = (pose[0], pose[1]);
+            centers.push(worker_motion.center);
+            visibility.push(pose[3]);
+            workers.push(worker(
+                i,
+                worker_motion,
+                pose,
+                label_extra,
+                initial,
+                now,
+                &mut moving,
+            ));
+        }
+        // Fade retired workers out on rewind and when returning to live data.
+        let mut retired = Vec::new();
+        motion.workers.retain(|id, w| {
+            if ids.contains_key(id.as_str()) {
+                return true;
+            }
+            let (x, y) = w.center;
+            let pose = w.pose.advance([x, y, 0., 0.], now, &mut moving);
+            if pose[3] <= 0. {
+                return false;
+            }
+            retired.push(worker(
+                nodes.len() + retired.len(),
+                w,
+                pose,
+                label_extra,
+                false,
+                now,
+                &mut moving,
+            ));
+            true
+        });
+        let mut previous = std::mem::take(&mut motion.bends);
+        let edges: Vec<_> = edges
+            .into_iter()
+            .map(|(i, j, dependency)| {
+                let (x, y) = positions[i];
+                let (u, v) = positions[j];
+                // Bend long links around intervening tiers, not through their centers.
+                let obstructed = positions.iter().any(|&(cx, cy)| {
+                    let p = (cy - y) / (v - y);
+                    p > 0. && p < 1. && (cx - x - (u - x) * p).abs() < 60. + extra
+                });
+                let bend = if obstructed {
+                    if x <= u { -cell * 0.42 } else { cell * 0.42 }
+                } else if v != y && (u - x).abs() > 1. {
+                    // Dependency links must converge without crossing before the target.
+                    let offset = if dependency {
+                        (u - x).abs() * 0.15
+                    } else {
+                        44.
+                    };
+                    (u - x).signum() * offset.min(44.)
+                } else {
+                    0.
+                };
+                let key = (
+                    nodes[i].session.session_id.clone(),
+                    nodes[j].session.session_id.clone(),
+                );
+                let mut track = previous
+                    .remove(&key)
+                    .unwrap_or_else(|| Track::new([bend], GLIDE));
+                let [bend] = track.advance([bend], now, &mut moving);
+                motion.bends.insert(key, track);
+                (i, j, dependency, bend)
+            })
+            .collect();
+        if moving {
+            window.request_animation_frame();
+        }
         plane = plane.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    for (i, j, dependency) in edges {
+                    for (i, j, dependency, bend) in edges {
                         let (x, y) = centers[i];
                         let (u, v) = centers[j];
-                        // Bend long links around intervening tiers, not through their centers.
-                        let obstructed = centers.iter().any(|&(cx, cy)| {
-                            let p = (cy - y) / (v - y);
-                            p > 0. && p < 1. && (cx - x - (u - x) * p).abs() < 60. + extra
-                        });
-                        let bend = if obstructed {
-                            if x <= u { -cell * 0.42 } else { cell * 0.42 }
-                        } else if v != y && (u - x).abs() > 1. {
-                            // Dependency links must converge without crossing before the target.
-                            let offset = if dependency {
-                                (u - x).abs() * 0.15
-                            } else {
-                                44.
-                            };
-                            (u - x).signum() * offset.min(44.)
-                        } else {
-                            0.
-                        };
+                        let alpha = visibility[i].min(visibility[j]);
                         let at = |p: f32| {
                             bounds.origin
                                 + point(
@@ -526,9 +653,9 @@ impl Graph {
                             window.paint_path(
                                 path,
                                 if dependency {
-                                    t.ACCENT.opacity(0.85)
+                                    t.ACCENT.opacity(0.85 * alpha)
                                 } else {
-                                    t.TEXT_DIM.opacity(0.55)
+                                    t.TEXT_DIM.opacity(0.55 * alpha)
                                 },
                             );
                         }
@@ -554,9 +681,7 @@ impl Graph {
             .absolute()
             .size_full(),
         );
-        for (i, n) in nodes.iter().enumerate() {
-            plane = plane.child(worker(i, n, positions[i], extra));
-        }
+        plane = plane.children(retired).children(workers);
         view = view.child(
             div()
                 .id("swarm-graph")
@@ -598,7 +723,17 @@ fn cyan() -> Rgba {
 fn gold() -> Rgba {
     gpui::rgb(0xe9a846)
 }
-fn worker(i: usize, n: &Node, (x, y): (f32, f32), extra: f32) -> impl IntoElement {
+fn worker(
+    i: usize,
+    motion: &mut WorkerMotion,
+    [x, y, fill, opacity]: [f32; 4],
+    extra: f32,
+    initial: bool,
+    now: Instant,
+    moving: &mut bool,
+) -> gpui::Div {
+    let n = &motion.node;
+    motion.orbits.truncate(n.session.todos.len());
     let t = Theme::global();
     let accent = if n.parent.is_none() {
         gpui::rgb(0x9983f5)
@@ -607,10 +742,7 @@ fn worker(i: usize, n: &Node, (x, y): (f32, f32), extra: f32) -> impl IntoElemen
     } else {
         t.TEXT_DIM
     };
-    let context = n
-        .context
-        .filter(|v| v.is_finite())
-        .map(|v| v.clamp(0., 100.));
+    let context = n.context.filter(|v| v.is_finite()).map(|_| fill);
     let label = context
         .map(|v| format!("{v:.0}%"))
         .unwrap_or_else(|| "?".into());
@@ -621,7 +753,12 @@ fn worker(i: usize, n: &Node, (x, y): (f32, f32), extra: f32) -> impl IntoElemen
             .map(|_| format!("{label} context used"))
             .unwrap_or_else(|| "Context unavailable".into())
     );
-    let mut node = div().absolute().left(px(x)).top(px(y)).size(px(0.));
+    let mut node = div()
+        .opacity(opacity)
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .size(px(0.));
     node = node.child(
         div()
             .id(("worker", i))
@@ -680,6 +817,14 @@ fn worker(i: usize, n: &Node, (x, y): (f32, f32), extra: f32) -> impl IntoElemen
         let count = (n.session.todos.len() - 18 * ring).min(18);
         let angle = -PI / 2. + TAU * (k % 18) as f32 / count as f32;
         let radius = 49. + ring as f32 * 14.;
+        let target = [angle, radius, 1.];
+        if k == motion.orbits.len() {
+            motion.orbits.push(Track::new(
+                if initial { target } else { [angle, 34., 0.] },
+                GLIDE,
+            ));
+        }
+        let [angle, radius, alpha] = motion.orbits[k].advance(target, now, moving);
         let color = match todo.status.as_str() {
             "completed" => gpui::rgb(0x40c899),
             "in_progress" => gold(),
@@ -690,6 +835,7 @@ fn worker(i: usize, n: &Node, (x, y): (f32, f32), extra: f32) -> impl IntoElemen
             div()
                 .id(gpui::SharedString::from(format!("todo-{i}-{k}")))
                 .absolute()
+                .opacity(alpha)
                 .left(px(radius * angle.cos() - 6.))
                 .top(px(radius * angle.sin() - 6.))
                 .size(px(12.))

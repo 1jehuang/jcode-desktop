@@ -376,3 +376,49 @@ mod tests {
         assert!(!menu.is_animating());
     }
 }
+
+/// Independent channels for a continuously rendered layout. Only retarget the
+/// channels whose goals changed, so frequent data updates don't restart motion.
+pub struct Track<const N: usize> {
+    values: [AnimatedValue; N],
+    goals: [f32; N],
+}
+
+impl<const N: usize> Track<N> {
+    pub fn new(initial: [f32; N], duration: Duration) -> Self {
+        Self {
+            values: initial.map(|v| AnimatedValue::new(v, duration)),
+            goals: initial,
+        }
+    }
+
+    pub fn advance(&mut self, target: [f32; N], now: Instant, moving: &mut bool) -> [f32; N] {
+        std::array::from_fn(|i| {
+            let value = &mut self.values[i];
+            if self.goals[i] != target[i] {
+                self.goals[i] = target[i];
+                value.set(target[i], now);
+            }
+            let result = value.sample(now);
+            *moving |= value.is_animating();
+            result
+        })
+    }
+}
+
+#[test]
+fn layout_retargets_without_jumping_or_delaying_other_axes() {
+    let mut track = Track::new([0., 0.], Duration::from_millis(300));
+    let start = Instant::now();
+    let mut sample = |ms, goal| {
+        let mut active = false;
+        let pos = track.advance(goal, start + Duration::from_millis(ms), &mut active);
+        (pos, active)
+    };
+    assert_eq!(sample(0, [100., 80.]), ([0., 0.], true));
+    let mid = sample(120, [100., 80.]);
+    assert!(mid.0[0] > 0. && mid.0[0] < 100.);
+    assert_eq!(sample(120, [-40., 80.]), mid);
+    assert_eq!(sample(300, [-40., 80.]).0[1], 80.);
+    assert_eq!(sample(420, [-40., 80.]), ([-40., 80.], false));
+}
