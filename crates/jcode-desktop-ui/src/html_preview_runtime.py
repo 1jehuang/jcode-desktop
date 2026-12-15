@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Private WebKit renderer. JSON-lines stdin/stdout, no app RPC or shared profile.
+"""Private WebKit renderer. JSON lines with binary BGRA payloads, no app RPC or shared profile.
 
 Linux runtime: python-gobject, webkitgtk-6.0 + libxtst (or webkit2gtk-4.1 + python-cairo), xorg-server-xvfb.
 This file is embedded in the Rust binary and launched with python3 -I.
 """
-import base64
 import html
-import io
 import json
 import os
 import select
@@ -23,10 +21,29 @@ CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'
 CHILD_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
 
 
-def envelope(source):
+def css_literal(css):
+    if not isinstance(css, str) or len(css.encode('utf-8')) > 32768:
+        raise ValueError('Expected up to 32 KiB of CSS')
+    return json.dumps(css).replace('<', r'\u003c')
+
+
+def envelope(source, css=''):
     if len(source.encode('utf-8')) > MAX_SOURCE:
         raise ValueError('HTML preview exceeds 256 KiB')
-    child = '<meta http-equiv="Content-Security-Policy" content="' + CHILD_CSP + '">' + source
+    child = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + CHILD_CSP + '">'
+    # Set text, never parse CSS as markup. Move the sheet last after parsing
+    # so unlayered overrides win ties with rules in the document head.
+    child += ('''<style></style><script>(()=>{
+        const sheet = document.currentScript.previousElementSibling;
+        sheet.textContent = ''' + css_literal(css) + ''';
+        addEventListener('DOMContentLoaded', () => document.documentElement.append(sheet));
+        addEventListener('message', event => {
+            if (event.source === parent && typeof event.data?.previewCSS === 'string') {
+                event.stopImmediatePropagation();
+                sheet.textContent = event.data.previewCSS;
+            }
+        }, true);
+    })()</script>''' + source)
     return ('<!doctype html><meta http-equiv="Content-Security-Policy" content="' + CSP + '">'
             '<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:white}'
             'iframe{border:0;display:block;width:100%;height:100%}</style>'
@@ -160,7 +177,7 @@ def run(display):
         window.add(view)
         window.show_all()
     view.grab_focus()
-    state = {'ready': False, 'busy': False, 'dirty': True, 'ticks': 0, 'last': None, 'busy_since': 0}
+    state = {'ready': False, 'busy': False, 'timer': None, 'until': 0, 'css': None, 'last': None, 'busy_since': 0}
     context.connect('initialize-notification-permissions', lambda *_: None)
 
     def snapshot():
@@ -168,7 +185,7 @@ def run(display):
             emit({'type': 'error', 'message': 'Preview stopped responding. Pause or retry the document.'})
             loop.quit()
             return False
-        if not state['ready'] or state['busy'] or not state['dirty']:
+        if not state['ready'] or state['busy']:
             return True
         state['busy'] = True
         state['busy_since'] = time.monotonic()
@@ -176,33 +193,56 @@ def run(display):
             state['busy'] = False
             try:
                 surface = widget.get_snapshot_finish(result)
+                width, height = surface.get_width(), surface.get_height()
+                stride = width * 4
+                if not (0 < width <= 3200 and 0 < height <= 1800):
+                    raise ValueError('Unexpected preview dimensions')
                 if gtk4:
-                    image = surface.save_to_png_bytes().get_data()
+                    downloader = Gdk.TextureDownloader.new(surface)
+                    downloader.set_format(Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED)
+                    pixels, pitch = downloader.download_bytes()
+                    image = pixels.get_data()
                 else:
-                    buf = io.BytesIO()
-                    surface.write_to_png(buf)
-                    image = buf.getvalue()
-                if len(image) > 8 * 1024 * 1024:
-                    raise ValueError('Preview image exceeds 8 MiB')
-                if image != state['last']:
-                    state['last'] = image
-                    emit({'type': 'frame', 'png': base64.b64encode(image).decode(),
-                          'width': surface.get_width(), 'height': surface.get_height()})
-                state['ticks'] -= 1
-                state['dirty'] = state['ticks'] > 0
+                    surface.flush()
+                    pitch = surface.get_stride()
+                    image = bytes(surface.get_data())
+                if pitch != stride:
+                    image = b''.join(image[i:i+stride] for i in range(0, pitch*height, pitch))
+                if len(image) != stride * height:
+                    raise ValueError('Invalid preview payload')
+                if (width, image) != state['last']:
+                    state['last'] = (width, image)
+                    emit({'type': 'frame', 'width': width, 'height': height})
+                    data = memoryview(image)
+                    while data:
+                        data = data[os.write(1, data):]
+                if time.monotonic() >= state['until']:
+                    GLib.source_remove(state['timer'])
+                    state['timer'] = None
             except Exception as error:
+                GLib.source_remove(state['timer'])
+                state['timer'] = None
                 emit({'type': 'error', 'message': str(error)})
         view.get_snapshot(WebKit.SnapshotRegion.VISIBLE, WebKit.SnapshotOptions.NONE, None, done)
         return True
 
     def dirty():
-        state['dirty'] = True
+        if state['ready'] and state['timer'] is None:
+            state['timer'] = GLib.timeout_add(16, snapshot)
         # Short bursts capture DOM changes/transitions, then idle at zero paints.
-        state['ticks'] = 8
+        state['until'] = time.monotonic() + 1.0
+
+    def apply_style():
+        if state['ready'] and state['css'] is not None:
+            script = ("document.querySelector('iframe').contentWindow.postMessage({previewCSS:"
+                      + state['css'] + "}, '*');undefined")
+            view.evaluate_javascript(script, -1, None, None, None, None)
+            state['css'] = None
 
     def loaded(_, event):
         if event == WebKit.LoadEvent.FINISHED:
             state['ready'] = True
+            apply_style()
             dirty()
     view.connect('load-changed', loaded)
     view.connect('web-process-terminated', lambda *_: (emit({'type': 'error', 'message': 'Preview browser stopped'}), loop.quit()))
@@ -222,7 +262,12 @@ def run(display):
         nonlocal pointer_down, focus_pending
         kind = value.get('type')
         if kind == 'load':
-            view.load_html(envelope(value['html']), None)
+            document = envelope(value['html'], value.get('css', ''))
+            state.update(ready=False, css=None, last=None)
+            view.load_html(document, None)
+        elif kind == 'style':
+            state['css'] = css_literal(value['css'])
+            apply_style()
         elif kind == 'resize':
             width = max(240, min(1600, int(value['width'])))
             height = max(180, min(900, int(value['height'])))
@@ -317,7 +362,6 @@ def run(display):
                 emit({'type': 'error', 'message': str(error)})
         return True
     GLib.io_add_watch(sys.stdin.fileno(), GLib.IO_IN | GLib.IO_HUP, read_commands)
-    GLib.timeout_add(125, snapshot)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (loop.quit(), False)[1])
     emit({'type': 'ready', 'sandbox': True})
     loop.run()

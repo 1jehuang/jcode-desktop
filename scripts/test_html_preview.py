@@ -32,17 +32,21 @@ class Browser:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8',
                  'TMPDIR': os.environ.get('JCODE_SCRATCH_DIR', str(ROOT / 'target'))},
-            text=True, start_new_session=True)
+            start_new_session=True)
         self.events = queue.Queue()
         def read():
             for line in self.process.stdout:
-                self.events.put(json.loads(line))
+                event = json.loads(line)
+                if event['type'] == 'frame':
+                    count = event['width'] * event['height'] * 4
+                    event['pixels'] = self.process.stdout.read(count)
+                self.events.put(event)
         self.reader = threading.Thread(target=read, daemon=True)
         self.reader.start()
         self.wait(lambda x: x['type'] == 'ready')
 
     def send(self, **value):
-        self.process.stdin.write(json.dumps(value) + '\n')
+        self.process.stdin.write((json.dumps(value) + '\n').encode())
         self.process.stdin.flush()
 
     def wait(self, predicate, timeout=15):
@@ -62,7 +66,7 @@ class Browser:
         def matches(event):
             if event['type'] != 'frame':
                 return False
-            self.image = Image.open(io.BytesIO(base64.b64decode(event['png']))).convert('RGB')
+            self.image = Image.frombytes('RGB', (event['width'], event['height']), event['pixels'], 'raw', 'BGRX')
             return predicate(self.image)
         self.wait(matches)
         return self.image
@@ -99,6 +103,11 @@ class EnvelopeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runtime.envelope('界' * (runtime.MAX_SOURCE // 3 + 1))
 
+    def test_css_is_data(self):
+        self.assertNotIn('<', runtime.css_literal('</script><script>alert(1)</script>'))
+        with self.assertRaises(ValueError):
+            runtime.envelope('', '界' * 12000)
+
     def test_policy_blocks_connections_and_files(self):
         for rule in ("default-src 'none'", "connect-src 'none'", "worker-src 'none'", "form-action 'none'", "base-uri 'none'"):
             self.assertIn(rule, runtime.CSP)
@@ -128,6 +137,32 @@ class BrowserTests(unittest.TestCase):
         self.browser.send(type='scroll', x=400, y=300, dx=0, dy=40)
         self.browser.frame(lambda i: i.getpixel((600,900)) == (0,0,255))
 
+    def test_click_latency(self):
+        import statistics
+        self.browser.send(type='load', html="""<body style='background:red;height:400px'
+            onclick="this.style.background=this.style.background=='red'?'blue':'red'">""")
+        self.browser.frame(lambda i: i.getpixel((500,500)) == (255,0,0))
+        samples = []
+        for n in range(10):
+            start = time.monotonic()
+            self.browser.click(250,250)
+            self.browser.frame(lambda i: i.getpixel((500,500))[2] == 255*(1-n%2))
+            samples.append((time.monotonic() - start)*1000)
+        print(f'Median click to decoded frame: {statistics.median(samples):.1f} ms')
+
+    def test_live_css_keeps_state_and_transitions(self):
+        self.browser.send(type='load', css='@layer preset {body{background:red}}',
+            html="""<!doctype html><style>body{background:blue;height:400px;transition:background .35s}
+            body.active{border:20px solid black}</style><body onclick="this.className='active'">""")
+        self.browser.frame(lambda i: i.getpixel((500,500)) == (0,0,255))
+        self.browser.click(250,250)
+        self.browser.frame(lambda i: i.getpixel((30,30)) == (0,0,0))
+        time.sleep(1.1)  # Wake the idle renderer with a style update.
+        self.browser.send(type='style', css='body{background:red}')
+        self.browser.frame(lambda i: 0 < i.getpixel((500,500))[0] < 255)
+        final = self.browser.frame(lambda i: i.getpixel((500,500)) == (255,0,0))
+        self.assertEqual(final.getpixel((30,30)), (0,0,0))
+
     def test_document_cannot_escape_or_make_network_requests(self):
         requests = []
         class Handler(BaseHTTPRequestHandler):
@@ -154,7 +189,8 @@ await new Promise(resolve=>{try {let w=new Worker('URL/worker');w.onerror=()=>{b
 if(blocked===5)document.body.style.background='rgb(0,255,0)';
 })();
 </script>'''.replace('URL', url)
-        self.browser.send(type='load', html=source)
+        self.browser.send(type='load', html=source,
+            css='@import url(' + url + '/import);body{background-image:url(' + url + '/bg)}')
         self.browser.frame(lambda i: i.getpixel((600,400)) == (0,255,0))
         time.sleep(.3)
         self.assertEqual(requests, [])
