@@ -23,6 +23,83 @@ pub struct Node {
     pub context: Option<f32>,
 }
 
+/// Compare visible worker queues and recent non-report traffic. Todo counts
+/// are not effort estimates, and a quiet completion counter need not mean a stall.
+pub fn diagnostics(
+    nodes: &[Node],
+    messages: usize,
+    tokens: usize,
+    completed: usize,
+    elapsed_secs: u64,
+) -> Vec<String> {
+    let workers: HashMap<_, _> = nodes
+        .iter()
+        .filter(|n| n.parent.is_some())
+        .map(|n| {
+            let open = n
+                .session
+                .todos
+                .iter()
+                .filter(|t| matches!(t.status.as_str(), "pending" | "in_progress"))
+                .count();
+            (n.session.session_id.as_str(), (n, open))
+        })
+        .collect();
+    if workers.is_empty() {
+        return vec![];
+    }
+
+    let mut hints = Vec::new();
+    let mut queues = Vec::new();
+    let mut dependent = 0;
+    let mut high_context = 0;
+    for &(node, open) in workers.values() {
+        if node.session.running && node.context.is_some_and(|p| p >= 90.0) {
+            high_context += 1;
+        }
+        if open == 0 && !node.session.running {
+            continue;
+        }
+        // Edges survive completion. Don't assume a dependency blocks every
+        // todo, or count dependent workers as spare capacity.
+        if node.dependencies.iter().any(|id| {
+            workers.get(id.as_str()).is_none_or(|(dep, count)| {
+                *count > 0 || dep.session.running || dep.session.todos.is_empty()
+            })
+        }) {
+            if open > 0 {
+                dependent += 1;
+            }
+        } else if !node.session.todos.is_empty() {
+            queues.push(open);
+        }
+    }
+    if let (Some(&low), Some(&high)) = (queues.iter().min(), queues.iter().max()) {
+        if high >= low + 3 && high >= low * 3 {
+            hints.push(format!("Uneven load: {high} vs {low} open todos"));
+        }
+    }
+    // Allow startup chatter. Require both a burst and few completions
+    // relative to the message count. Large messages lower the burst floor.
+    if elapsed_secs >= 20
+        && (messages >= 12 || (messages >= 6 && tokens >= 3000))
+        && completed <= messages / 10
+    {
+        hints.push(format!(
+            "High traffic: {messages} msgs, todos done: {completed} in {elapsed_secs}s"
+        ));
+    }
+    if dependent > 0 {
+        hints.push(format!(
+            "Workers with open todos and dependencies: {dependent}"
+        ));
+    }
+    if high_context > 0 && hints.len() < 3 {
+        hints.push(format!("Active workers at ≥90% context: {high_context}"));
+    }
+    hints
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Swarm {
@@ -275,6 +352,68 @@ fn edges<'a>(todos: &'a [TodoItem], plan: Option<&'a Plan>) -> HashMap<&'a str, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn worker(id: &str, open: usize) -> Node {
+        Node {
+            session: LiveSession {
+                session_id: id.into(),
+                title: id.into(),
+                working_dir: None,
+                running: true,
+                todos: vec![
+                    super::super::UnfinishedTodo {
+                        content: id.into(),
+                        status: "pending".into(),
+                        group: None
+                    };
+                    open
+                ],
+            },
+            parent: Some("lead".into()),
+            dependencies: vec![],
+            context: None,
+        }
+    }
+
+    #[test]
+    fn balanced_workers_ignore_coordinator_and_startup_chatter() {
+        let mut lead = worker("lead", 20);
+        lead.parent = None;
+        lead.context = Some(99.0);
+        let nodes = [lead, worker("a", 2), worker("b", 2)];
+        assert!(diagnostics(&nodes, 18, 5000, 0, 5).is_empty());
+        assert!(diagnostics(&nodes, 18, 5000, 5, 60).is_empty());
+        assert_eq!(
+            diagnostics(&nodes, 18, 500, 1, 45),
+            ["High traffic: 18 msgs, todos done: 1 in 45s"]
+        );
+        assert_eq!(diagnostics(&nodes, 6, 4000, 0, 30).len(), 1);
+    }
+
+    #[test]
+    fn dependent_queues_are_not_spare_capacity() {
+        let mut nodes = vec![worker("a", 7), worker("b", 1)];
+        nodes[1].dependencies.push("a".into());
+        assert_eq!(
+            diagnostics(&nodes, 0, 0, 0, 60),
+            ["Workers with open todos and dependencies: 1"]
+        );
+        nodes.push(worker("c", 2));
+        nodes[0].context = Some(92.0);
+        let hints = diagnostics(&nodes, 16, 100, 0, 60);
+        assert_eq!(hints.len(), 3);
+        assert_eq!(hints[0], "Uneven load: 7 vs 2 open todos");
+        assert!(
+            diagnostics(&nodes, 0, 0, 0, 60)
+                .iter()
+                .any(|h| h.contains("context"))
+        );
+        nodes[0].session.running = false;
+        for t in &mut nodes[0].session.todos {
+            t.status = "completed".into();
+        }
+        assert!(diagnostics(&nodes, 0, 0, 0, 60).is_empty());
+    }
 
     #[test]
     fn live_lead_includes_headless_workers_with_plan_todos_and_measured_context() {
