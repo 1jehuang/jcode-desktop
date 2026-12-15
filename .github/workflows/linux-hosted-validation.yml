@@ -14,7 +14,7 @@ on:
       jcode_revision:
         description: Reviewed full Jcode runtime commit with metadata snapshot rerun support
         required: true
-        default: 93e8565192203b25a0dfe60baf9e4354408c7821
+        default: e79f537c775cf46d9709ac2ffe4782852ab2fbb3
       rust_version:
         description: Exact stable Rust version installed on the hosted fleet (major.minor.patch)
         required: true

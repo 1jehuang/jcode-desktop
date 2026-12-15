@@ -1,5 +1,24 @@
 ## What's new
 
+### Jcode Desktop 0.8.0
+
+#### Highlights
+
+- Open `/graphvis` to see which swarm workers are busy, what they’re waiting for, and how messages move between them. Replay a saved session’s activity in five seconds.
+- Interact with sandboxed HTML previews directly in the conversation on supported Linux desktops. Previews follow your theme and show just the content. Right-click for controls.
+
+#### Improvements
+
+- Queued prompts appear as numbered message bubbles above the composer, continuing the conversation’s numbering.
+- Voice errors now explain what to try next, and Desktop shows when it’s retrying a local connection.
+
+#### Fixes
+
+- Desktop checks every window before restarting and recovers when the local daemon fails to start.
+- Opening more windows no longer accumulates duplicate keyboard shortcuts.
+
+## Previous releases
+
 ### Jcode Desktop 0.7.4
 
 #### Fixes
@@ -39,8 +58,6 @@ A more fluid workspace, native recovery controls, and faster cloud chats.
 - Panel activation, keyboard input, and transcript following stay in sync, including when pinned todo cards resize.
 
 Downloads are available at https://jcode.sh/desktop after all platform builds and public download checks pass.
-
-## Previous releases
 
 ### Jcode Desktop 0.6.5
 

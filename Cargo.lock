@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4206,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-accounts-ui"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "gpui",
  "jcode-desktop-harness",
@@ -4218,14 +4218,14 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-api"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "gpui",
 ]
 
 [[package]]
 name = "jcode-desktop-harness"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "base64",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-model"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -4257,7 +4257,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-motion"
-version = "0.7.4"
+version = "0.8.0"
 
 [[package]]
 name = "jcode-desktop-sys"
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-ui"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4326,7 +4326,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-ui-core"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "gpui",
  "image",
@@ -4358,7 +4358,7 @@ dependencies = [
 
 [[package]]
 name = "jcode-desktop-voice"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-io",
@@ -4529,10 +4529,12 @@ dependencies = [
  "flate2",
  "futures",
  "httpdate",
+ "jcode-agent-runtime",
  "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
+ "jcode-tool-types",
  "jcode-usage-types",
  "rand 0.9.5",
  "reqwest 0.12.28",
@@ -4638,6 +4640,7 @@ dependencies = [
  "jcode-provider-metadata",
  "jcode-sys",
  "jcode-todo-policy",
+ "jcode-tool-types",
  "jcode-transport",
  "jsonschema",
  "libc",
