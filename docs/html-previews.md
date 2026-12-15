@@ -38,6 +38,7 @@ change app settings or send a message. The user can tell the agent their choice.
 
 ## Surface
 
+- Right-click the preview to show or hide its controls. By default only the document appears.
 - **CSS** opens the styling controls for this preview. **Desktop theme** follows
   the selected app palette. **Original** removes that preset. Type additional
   rules and choose **Apply CSS** to restyle the current document without

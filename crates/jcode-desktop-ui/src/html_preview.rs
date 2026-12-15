@@ -34,21 +34,7 @@ static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// Pass raw HTML directly to the isolated renderer, never through a Markdown
 /// fence (a document can itself contain arbitrary Markdown or backticks).
 pub(crate) fn tool_card(input: &str, row: usize) -> Option<impl IntoElement + use<>> {
-    let Document { title, html } = Document::parse(input)?;
-    Some(
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .truncate()
-                    .text_color(Theme::global().TEXT)
-                    .child(title),
-            )
-            .child(HtmlPreview::new(html, row, 0)),
-    )
+    Some(HtmlPreview::new(Document::parse(input)?.html, row, 0))
 }
 
 #[derive(IntoElement)]
@@ -282,6 +268,7 @@ struct Preview {
     error: Option<String>,
     worker: Option<Worker>,
     task: Option<Task<()>>,
+    controls_open: bool,
     show_source: bool,
     expanded: bool,
     focus: FocusHandle,
@@ -307,6 +294,7 @@ impl Preview {
             error: None,
             worker: None,
             task: None,
+            controls_open: false,
             show_source: false,
             expanded: false,
             focus: cx.focus_handle(),
@@ -398,25 +386,36 @@ impl Render for Preview {
         if self.styles.themed && self.styles.preset != Theme::active_preset() {
             self.sync_style();
         }
-        let mut root =
-            div()
-                .id("html-preview-card")
-                .debug_selector(|| "html-preview-card".into())
-                .w_full()
-                .min_w_0()
-                .my_2()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme.CODE_BORDER)
-                .rounded_xl()
-                .bg(theme.CODE_BG)
-                .child(
+        let mut root = div()
+            .id("html-preview-card")
+            .debug_selector(|| "html-preview-card".into())
+            .w_full()
+            .min_w_0()
+            .my_2()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.CODE_BORDER)
+            .rounded_xl()
+            .bg(theme.CODE_BG)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.controls_open = !this.controls_open;
+                    this.styles.open = false;
+                    this.show_source = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        if self.controls_open {
+            root =
+                root.child(
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .justify_end()
                         .flex_wrap()
                         .gap_1()
                         .px_3()
@@ -424,7 +423,6 @@ impl Render for Preview {
                         .text_size(px(11.))
                         .text_color(theme.TEXT_DIM)
                         .bg(theme.CODE_HEADER_BG)
-                        .child("HTML · isolated · offline")
                         .child(
                             div()
                                 .flex()
@@ -500,6 +498,7 @@ impl Render for Preview {
                                 ),
                         ),
                 );
+        }
         if self.styles.open {
             root = root.child(self.style_controls(cx));
         }
@@ -551,6 +550,9 @@ impl Render for Preview {
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
+                    this.controls_open = false;
+                    this.styles.open = false;
+                    cx.notify();
                     window.blur(cx);
                     cx.stop_propagation();
                     return;
@@ -569,19 +571,7 @@ impl Render for Preview {
                     "dx":-f32::from(delta.x)/40.0, "dy":-f32::from(delta.y)/40.0}));
                 cx.stop_propagation();
             }));
-        root = root.child(surface);
-        root.child(
-            div()
-                .px_3()
-                .py_1()
-                .text_size(px(10.0))
-                .text_color(theme.TEXT_FAINT)
-                .child(if self.worker.is_some() {
-                    "Click to interact · local fonts · no network, files, or app access"
-                } else {
-                    "Paused · Retry restarts the document"
-                }),
-        )
+        root.child(surface)
     }
 }
 

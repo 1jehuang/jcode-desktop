@@ -20,14 +20,14 @@ def surface(image):
         if image.getpixel((x, 420)) != border:
             continue
         column = [image.getpixel((x, y)) for y in range(image.height)]
-        if column.count(border) > 400:
+        if column.count(border) > 360:
             candidates.append(x)
     if len(candidates) < 2 or candidates[-1]-candidates[0] < 500:
         return None
     left, right = candidates[0]+1, candidates[-1]
     # The fixture's left padding is constant, including after a CSS change.
     top = 0
-    for color, run in groupby(image.getpixel((left+9, y)) for y in range(image.height)):
+    for color, run in groupby(image.getpixel((left+17, y)) for y in range(image.height)):
         height = len(list(run))
         if height in (420, 700):
             return left, top, right, top + height
@@ -61,6 +61,11 @@ def verify(output, env, root):
                 return image
         raise RuntimeError('Native HTML interaction failed: ' + suffix + ' (' + str(path) + ')')
 
+    # No toolbar by default. Right-click exposes controls without reloading.
+    subprocess.run(['xdotool', 'mousemove', str(left+80), str(top+80), 'click', '3',
+                    'mousemove', '100', '100'], env=env, cwd=root, check=True, timeout=10)
+    before = capture('-controls', lambda image: surface(image) is not None and surface(image)[1] > top+30)
+    left, top, right, bottom = surface(before)
     # Read only the private X11 clipboard, never the user's desktop clipboard.
     click(right-147, top-20)
     clipboard = subprocess.check_output(['/usr/bin/python3', '-c',
@@ -144,10 +149,15 @@ def verify(output, env, root):
                    env=env, cwd=root, check=True, timeout=10)
     time.sleep(.5)
     escaped = capture('-escaped', lambda image: True)
-    if changed(settled, escaped, (left, top, right, bottom)) > 100:
+    if surface(escaped)[1] >= top-30:
+        raise RuntimeError('Escape did not hide toolbar')
+    if changed(settled, escaped.crop((0, surface(escaped)[1]-top, escaped.width, escaped.height)), (left, top, right, bottom)) > 100:
         raise RuntimeError('Escape did not release browser scroll focus')
 
-    # Source remains native code with a copy control rather than executable HTML.
+    # Reopen the controls and view the native source after testing Escape.
+    subprocess.run(['xdotool', 'mousemove', str(left+80), str(top+80), 'click', '3',
+                    'mousemove', '100', '100'], env=env, cwd=root, check=True, timeout=10)
+    capture('-reopened', lambda image: surface(image) == (left, top, right, bottom))
     click(right-200, top-20)
     capture('-source', lambda image: surface(image) is None)
     print('Native HTML acceptance passed: theme switch, custom CSS, retained state, exact-source Copy, Choose, slider, keyboard, Reset, '
