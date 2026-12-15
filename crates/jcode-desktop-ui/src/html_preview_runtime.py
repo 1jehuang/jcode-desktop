@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Private WebKit renderer. JSON-lines stdin/stdout, no app RPC or shared profile.
 
-Linux runtime: python-gobject, python-cairo, webkit2gtk-4.1, xorg-server-xvfb.
+Linux runtime: python-gobject, webkitgtk-6.0 + libxtst (or webkit2gtk-4.1 + python-cairo), xorg-server-xvfb.
 This file is embedded in the Rust binary and launched with python3 -I.
 """
 import base64
@@ -38,21 +38,88 @@ def emit(value):
     sys.stdout.flush()
 
 
-def run():
-    import gi
-    gi.require_version('Gtk', '3.0')
-    gi.require_version('Gdk', '3.0')
-    gi.require_version('WebKit2', '4.1')
-    from gi.repository import Gdk, GLib, Gtk, WebKit2
+class PrivateInput:
+    """GTK4 events are immutable. Deliver native events only to our private Xvfb."""
+    def __init__(self, display, window):
+        import ctypes as c
+        x = c.CDLL('libX11.so.6')
+        self.xt = c.CDLL('libXtst.so.6')
+        x.XOpenDisplay.restype = c.c_void_p
+        self.conn = c.c_void_p(x.XOpenDisplay(display.encode()))
+        if not self.conn:
+            raise RuntimeError('Private input display unavailable')
+        self.x = x
+        self.scale = window.get_scale_factor()
+        self.remainder = {'dx': 0., 'dy': 0.}
+        x.XSetInputFocus(self.conn, c.c_ulong(window.get_surface().get_xid()), 1, 0)
+        x.XFlush(self.conn)
 
-    context = WebKit2.WebContext.new_ephemeral()
-    context.set_sandbox_enabled(True)
-    if not context.get_sandbox_enabled():
-        raise RuntimeError('WebKit process sandbox is unavailable')
-    context.connect('download-started', lambda _, download: download.cancel())
-    view = WebKit2.WebView(web_context=context)
+    def pointer(self, kind, value):
+        x, y = (round(float(value[k]) * self.scale) for k in ('x', 'y'))
+        self.xt.XTestFakeMotionEvent(self.conn, 0, x, y, 0)
+        if kind in ('down', 'up'):
+            self.xt.XTestFakeButtonEvent(self.conn, 1, kind == 'down', 0)
+        elif kind == 'scroll':
+            for axis, negative, positive in [('dx', 6, 7), ('dy', 4, 5)]:
+                delta = self.remainder[axis] + float(value.get(axis, 0))
+                self.remainder[axis] = delta - int(delta)
+                button = negative if delta < 0 else positive
+                for _ in range(min(64, abs(int(delta)))):
+                    self.xt.XTestFakeButtonEvent(self.conn, button, True, 0)
+                    self.xt.XTestFakeButtonEvent(self.conn, button, False, 0)
+        self.x.XFlush(self.conn)
+
+    def key(self, display, keyval, shift):
+        found, keys = display.map_keyval(keyval)
+        if not found:
+            return
+        key = keys[0]
+        codes = [key.keycode]
+        if shift or key.level == 1:
+            codes.insert(0, self.x.XKeysymToKeycode(self.conn, 0xffe1))  # Shift_L
+        for code in codes:
+            self.xt.XTestFakeKeyEvent(self.conn, code, True, 0)
+        for code in reversed(codes):
+            self.xt.XTestFakeKeyEvent(self.conn, code, False, 0)
+        self.x.XFlush(self.conn)
+
+    def close(self):
+        self.x.XCloseDisplay(self.conn)
+
+
+def run(display):
+    import gi
+    try:
+        gi.require_version('WebKit', '6.0')
+    except ValueError:
+        gi.require_version('WebKit2', '4.1')
+        gtk4 = False
+    else:
+        gtk4 = True
+    version = '4.0' if gtk4 else '3.0'
+    gi.require_version('Gtk', version)
+    gi.require_version('Gdk', version)
+    from gi.repository import Gdk, GLib, Gtk
+    loop = GLib.MainLoop()
+    if gtk4:
+        gi.require_version('GdkX11', '4.0')
+        from gi.repository import GdkX11, WebKit
+        # WebKitGTK 6 always sandboxes web processes. Ephemerality and
+        # downloads moved from WebContext to NetworkSession.
+        context = WebKit.WebContext.new()
+        session = WebKit.NetworkSession.new_ephemeral()
+        view = WebKit.WebView(web_context=context, network_session=session)
+    else:
+        from gi.repository import WebKit2 as WebKit
+        context = WebKit.WebContext.new_ephemeral()
+        context.set_sandbox_enabled(True)
+        if not context.get_sandbox_enabled():
+            raise RuntimeError('WebKit process sandbox is unavailable')
+        session = context
+        view = WebKit.WebView(web_context=context)
+    session.connect('download-started', lambda _, download: download.cancel())
     settings = view.get_settings()
-    settings.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+    settings.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.NEVER)
     settings.set_allow_file_access_from_file_urls(False)
     settings.set_allow_universal_access_from_file_urls(False)
     settings.set_javascript_can_access_clipboard(False)
@@ -72,21 +139,26 @@ def run():
     # No generated document may navigate, including its own subframe. Only the
     # initial about:blank/srcdoc setup is allowed, not user-triggered navigation.
     def policy(_, decision, kind):
-        if kind == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+        if kind == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
             action = decision.get_navigation_action()
             uri = action.get_request().get_uri()
             if uri not in ('about:blank', 'about:srcdoc'):
                 decision.ignore()
                 return True
-        elif kind == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+        elif kind == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION:
             decision.ignore()
             return True
         return False
     view.connect('decide-policy', policy)
-    window = Gtk.OffscreenWindow()
+    window = Gtk.Window(decorated=False) if gtk4 else Gtk.OffscreenWindow()
     window.set_default_size(800, 420)
-    window.add(view)
-    window.show_all()
+    if gtk4:
+        window.set_child(view)
+        window.present()
+        inputs = PrivateInput(display, window)
+    else:
+        window.add(view)
+        window.show_all()
     view.grab_focus()
     state = {'ready': False, 'busy': False, 'dirty': True, 'ticks': 0, 'last': None, 'busy_since': 0}
     context.connect('initialize-notification-permissions', lambda *_: None)
@@ -94,7 +166,7 @@ def run():
     def snapshot():
         if state['busy'] and time.monotonic() - state['busy_since'] > 10:
             emit({'type': 'error', 'message': 'Preview stopped responding. Pause or retry the document.'})
-            Gtk.main_quit()
+            loop.quit()
             return False
         if not state['ready'] or state['busy'] or not state['dirty']:
             return True
@@ -104,9 +176,12 @@ def run():
             state['busy'] = False
             try:
                 surface = widget.get_snapshot_finish(result)
-                buf = io.BytesIO()
-                surface.write_to_png(buf)
-                image = buf.getvalue()
+                if gtk4:
+                    image = surface.save_to_png_bytes().get_data()
+                else:
+                    buf = io.BytesIO()
+                    surface.write_to_png(buf)
+                    image = buf.getvalue()
                 if len(image) > 8 * 1024 * 1024:
                     raise ValueError('Preview image exceeds 8 MiB')
                 if image != state['last']:
@@ -117,7 +192,7 @@ def run():
                 state['dirty'] = state['ticks'] > 0
             except Exception as error:
                 emit({'type': 'error', 'message': str(error)})
-        view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.NONE, None, done)
+        view.get_snapshot(WebKit.SnapshotRegion.VISIBLE, WebKit.SnapshotOptions.NONE, None, done)
         return True
 
     def dirty():
@@ -126,15 +201,25 @@ def run():
         state['ticks'] = 8
 
     def loaded(_, event):
-        if event == WebKit2.LoadEvent.FINISHED:
+        if event == WebKit.LoadEvent.FINISHED:
             state['ready'] = True
             dirty()
     view.connect('load-changed', loaded)
-    view.connect('web-process-terminated', lambda *_: (emit({'type': 'error', 'message': 'Preview browser stopped'}), Gtk.main_quit()))
+    view.connect('web-process-terminated', lambda *_: (emit({'type': 'error', 'message': 'Preview browser stopped'}), loop.quit()))
     pointer_down = False
+    focus_pending = False
+    pending_keys = []
+
+    def flush_keys():
+        nonlocal focus_pending
+        focus_pending = False
+        for keyval, shift in pending_keys:
+            inputs.key(Gdk.Display.get_default(), keyval, shift)
+        pending_keys.clear()
+        return False
 
     def command(value):
-        nonlocal pointer_down
+        nonlocal pointer_down, focus_pending
         kind = value.get('type')
         if kind == 'load':
             view.load_html(envelope(value['html']), None)
@@ -144,7 +229,15 @@ def run():
             window.set_default_size(width, height)
             window.set_size_request(width, height)
             view.set_size_request(width, height)
-            window.resize(width, height)
+            if not gtk4:
+                window.resize(width, height)
+        elif gtk4 and kind in ('down', 'up', 'move', 'scroll'):
+            inputs.pointer(kind, value)
+            # Allow GTK and the web process to commit pointer focus before
+            # dispatching keys received in the same batch as the click.
+            if kind == 'up' and not focus_pending:
+                focus_pending = True
+                GLib.timeout_add(60, flush_keys)
         elif kind in ('down', 'up', 'move'):
             event_type = {'down': Gdk.EventType.BUTTON_PRESS, 'up': Gdk.EventType.BUTTON_RELEASE,
                           'move': Gdk.EventType.MOTION_NOTIFY}[kind]
@@ -168,6 +261,13 @@ def run():
             keyval = Gdk.keyval_from_name(aliases.get(name.lower(), name))
             if not keyval and len(name) == 1:
                 keyval = Gdk.unicode_to_keyval(ord(name))
+            if gtk4:
+                if focus_pending:
+                    pending_keys.append((keyval, value.get('shift')))
+                else:
+                    inputs.key(Gdk.Display.get_default(), keyval, value.get('shift'))
+                dirty()
+                return
             for event_type in (Gdk.EventType.KEY_PRESS, Gdk.EventType.KEY_RELEASE):
                 event = Gdk.Event.new(event_type)
                 event.window = view.get_window()
@@ -190,7 +290,7 @@ def run():
         elif kind == 'refresh':
             pass
         elif kind == 'quit':
-            Gtk.main_quit()
+            loop.quit()
         else:
             raise ValueError('Unknown preview command')
         dirty()
@@ -199,11 +299,11 @@ def run():
     pending = bytearray()
     def read_commands(fd, condition):
         if condition & GLib.IO_HUP:
-            Gtk.main_quit()
+            loop.quit()
             return False
         chunk = os.read(fd, 65536)
         if not chunk:
-            Gtk.main_quit()
+            loop.quit()
             return False
         pending.extend(chunk)
         if len(pending) > MAX_SOURCE * 8:
@@ -218,13 +318,16 @@ def run():
         return True
     GLib.io_add_watch(sys.stdin.fileno(), GLib.IO_IN | GLib.IO_HUP, read_commands)
     GLib.timeout_add(125, snapshot)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (Gtk.main_quit(), False)[1])
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (loop.quit(), False)[1])
     emit({'type': 'ready', 'sandbox': True})
-    Gtk.main()
+    loop.run()
+    if gtk4:
+        inputs.close()
     window.destroy()
 
 
 def main():
+    os.environ.pop('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS', None)
     # Never attach GTK to the user's Wayland/X11 display or reuse their profile.
     with tempfile.TemporaryDirectory(prefix='jcode-html-') as root:
         for name in ('home', 'runtime', 'config', 'cache', 'data'):
@@ -233,7 +336,7 @@ def main():
                            'XDG_CONFIG_HOME': root + '/config', 'XDG_CACHE_HOME': root + '/cache',
                            'XDG_DATA_HOME': root + '/data', 'GDK_BACKEND': 'x11', 'GDK_SCALE': '2',
                            'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + root + '/no-dbus',
-                           'LIBGL_ALWAYS_SOFTWARE': '1'})
+                           'LIBGL_ALWAYS_SOFTWARE': '1', 'GSK_RENDERER': 'cairo'})
         read_fd, write_fd = os.pipe()
         server = subprocess.Popen(['/usr/bin/Xvfb', '-displayfd', str(write_fd), '-screen', '0',
                                    '3200x1800x24', '-nolisten', 'tcp'], pass_fds=(write_fd,),
@@ -246,7 +349,7 @@ def main():
             if not display.isdigit():
                 raise RuntimeError('Private preview display unavailable')
             os.environ['DISPLAY'] = ':' + display
-            run()
+            run(':' + display)
         finally:
             os.close(read_fd)
             server.terminate()
