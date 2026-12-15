@@ -7,6 +7,8 @@
 //! that panel's commands. Session creation also uses a fresh connection each
 //! time, because a connection re-serves its already-attached session.
 
+pub mod swarm_graph;
+
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
