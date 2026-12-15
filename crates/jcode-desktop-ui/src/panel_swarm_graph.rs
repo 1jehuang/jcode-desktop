@@ -13,6 +13,13 @@ use std::{
 };
 
 const FLIGHT: f32 = 1.45;
+
+/// Square-root scaling makes the dot's area convey message size. Keep tiny
+/// messages visible, cap large handoffs and preserve the old fallback size.
+fn pulse_radius(tokens: Option<usize>) -> f32 {
+    tokens.map_or(4., |n| (2.5 + 0.24 * (n as f32).sqrt()).min(13.))
+}
+
 #[derive(Default)]
 pub(super) struct Graph {
     nodes: Vec<Node>,
@@ -66,6 +73,7 @@ impl State {
                             from: "1".into(),
                             to: "0".into(),
                             report: true,
+                            estimated_tokens: Some(2048),
                         },
                     ),
                     (
@@ -75,6 +83,7 @@ impl State {
                             from: "0".into(),
                             to: "2".into(),
                             report: false,
+                            estimated_tokens: Some(16),
                         },
                     ),
                 ],
@@ -303,9 +312,9 @@ impl Graph {
                 edges.push((a, b, false));
             }
             pulses.push(if reverse {
-                (b, a, 1. - progress, event.report)
+                (b, a, 1. - progress, (event.report, event.estimated_tokens))
             } else {
-                (a, b, progress, event.report)
+                (a, b, progress, (event.report, event.estimated_tokens))
             });
         }
         let mut plane = div().relative().flex_none().w(px(width)).h(px(height));
@@ -374,11 +383,12 @@ impl Graph {
                                 },
                             );
                         }
-                        for &(_, _, p, report) in
+                        for &(_, _, p, (report, tokens)) in
                             pulses.iter().filter(|&&(a, b, _, _)| a == i && b == j)
                         {
                             let color = if report { gold() } else { cyan() };
-                            for (radius, alpha) in [(12., 0.12), (7., 0.32), (4., 1.)] {
+                            let r = pulse_radius(tokens);
+                            for (radius, alpha) in [(r + 8., 0.12), (r + 3., 0.32), (r, 1.)] {
                                 let d = point(px(radius), px(radius));
                                 window.paint_quad(
                                     gpui::fill(
@@ -428,7 +438,7 @@ impl Graph {
                 .child("Arrow: dependency · Dashed: reports to")
                 .child(div().text_color(cyan()).child("Message"))
                 .child(div().text_color(gold()).child("Report"))
-                .child("Hover for details · Click to open"),
+                .child("Larger dots carry more tokens · Click a worker to open"),
         )
         .into_any_element()
     }
@@ -589,6 +599,14 @@ fn worker(
 mod tests {
     use super::*;
     #[test]
+    fn message_size_scales_and_stays_readable() {
+        assert_eq!(pulse_radius(None), 4.);
+        let radii = [1, 16, 128, 512, 2048].map(|n| pulse_radius(Some(n)));
+        assert!(radii.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(pulse_radius(Some(usize::MAX)), 13.);
+    }
+
+    #[test]
     fn only_new_local_deliveries_animate_once() {
         let nodes = State::screenshot(true).graph.unwrap().nodes;
         let mut graph = Graph::default();
@@ -597,6 +615,7 @@ mod tests {
             from: "1".into(),
             to: to.into(),
             report: to == "0",
+            estimated_tokens: Some(32),
         };
         graph.refresh(nodes.clone(), vec![event("old", "0")]);
         assert!(graph.flights.is_empty());
