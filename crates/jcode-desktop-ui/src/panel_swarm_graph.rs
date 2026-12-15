@@ -325,7 +325,13 @@ impl Graph {
                         let bend = if obstructed {
                             if x <= u { -cell * 0.42 } else { cell * 0.42 }
                         } else if v != y && (u - x).abs() > 1. {
-                            (u - x).signum() * 44.
+                            // Dependency links must converge without crossing before the target.
+                            let offset = if dependency {
+                                (u - x).abs() * 0.15
+                            } else {
+                                44.
+                            };
+                            (u - x).signum() * offset.min(44.)
                         } else {
                             0.
                         };
