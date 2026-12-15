@@ -186,6 +186,25 @@ fn prompt_rank(rows: &[(usize, usize)], index: usize) -> Option<(usize, usize)> 
     Some((rank + 1, rows.len() - rank - 1))
 }
 
+/// Grow multi-digit turn numbers into a pill without taking space from card padding.
+pub(super) fn number_badge(number: usize, background: gpui::Rgba) -> gpui::Div {
+    let label = number.to_string();
+    let width = (label.len() as f32 * 7. + 8.).max(20.);
+    div()
+        .flex_none()
+        .mt(px(4.))
+        .w(px(width))
+        .h(px(20.))
+        .rounded_full()
+        .bg(background)
+        .font_family(Theme::global().FONT_MONO)
+        .text_center()
+        .text_size(px(10.))
+        .line_height(px(20.))
+        .text_color(Theme::global().TEXT_DIM)
+        .child(label)
+}
+
 impl Panel {
     /// Inline and sticky cards use exactly the same content, colors, width,
     /// padding, selection, and acknowledgement animation. Only placement differs.
@@ -216,11 +235,6 @@ impl Panel {
             .as_ref()
             .and_then(|derived| prompt_rank(&derived.prompt_rows, index));
         let number = rank.map(|(number, _)| number);
-        // Keep the number outside the card in a compact circular badge. Wider
-        // turn numbers grow into a pill without taking space from card padding.
-        let number_width = number.map_or(0., |number| {
-            (number.to_string().len() as f32 * 7. + 8.).max(20.)
-        });
         let background = Theme::global().prompt_background(rank.map_or(usize::MAX, |(_, age)| age));
         // The model receives `<transcription>` tags. People see a pill instead.
         let (visible, transcribed) = super::voice::tag::strip(text);
@@ -366,28 +380,14 @@ impl Panel {
             .relative()
             .left(px(offset))
             .when_some(number, |row, number| {
-                row.gap(px(6.)).child(
-                    div()
-                        .debug_selector(move || {
-                            if pinned {
-                                format!("pinned-prompt-number-{index}-{number}")
-                            } else {
-                                format!("prompt-number-{index}-{number}")
-                            }
-                        })
-                        .flex_none()
-                        .mt(px(4.))
-                        .w(px(number_width))
-                        .h(px(20.))
-                        .rounded_full()
-                        .bg(background)
-                        .font_family(Theme::global().FONT_MONO)
-                        .text_center()
-                        .text_size(px(10.))
-                        .line_height(px(20.))
-                        .text_color(Theme::global().TEXT_DIM)
-                        .child(number.to_string()),
-                )
+                row.gap(px(6.))
+                    .child(number_badge(number, background).debug_selector(move || {
+                        if pinned {
+                            format!("pinned-prompt-number-{index}-{number}")
+                        } else {
+                            format!("prompt-number-{index}-{number}")
+                        }
+                    }))
             })
             .child(card)
             .into_any_element()

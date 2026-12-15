@@ -318,7 +318,13 @@ impl Panel {
             return None;
         }
         let theme = Theme::global();
-        let background = theme.USER_BG.blend(gpui::rgb(0x42b7cb).opacity(0.22));
+        let background = theme
+            .prompt_background(0)
+            .blend(theme.TEXT_USER.opacity(0.09));
+        let sent = self
+            .transcript_derived
+            .as_ref()
+            .map_or(0, |derived| derived.prompt_rows.len());
         let connecting = self.is_pending_session() || self.prompt_queue.waiting_for_connection;
         Some(
             div()
@@ -348,6 +354,7 @@ impl Panel {
                         .overflow_y_scroll()
                         .children(self.prompt_queue.prompts.iter().enumerate().map(
                             |(index, prompt)| {
+                                let number = sent + index + 1;
                                 let (visible, _) = super::voice::tag::strip(&prompt.content);
                                 let label = match prompt.images.len() {
                                     0 => visible.into_owned(),
@@ -364,24 +371,10 @@ impl Panel {
                                     .items_start()
                                     .gap(px(6.))
                                     .child(
-                                        div()
-                                            .flex_none()
-                                            .mt(px(4.))
-                                            .size(px(20.))
-                                            .rounded_full()
-                                            .bg(background)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                gpui::svg()
-                                                    .data(include_bytes!(
-                                                        "../../../assets/icons/queue-clock.svg"
-                                                    )
-                                                        as &'static [u8])
-                                                    .size(px(13.))
-                                                    .text_color(theme.TEXT_USER),
-                                            ),
+                                        super::prompt::number_badge(number, background)
+                                            .debug_selector(move || {
+                                                format!("queued-prompt-number-{index}-{number}")
+                                            }),
                                     )
                                     .child(
                                         div()

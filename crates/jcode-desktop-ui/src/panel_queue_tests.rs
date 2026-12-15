@@ -504,6 +504,8 @@ fn multiple_queued_prompts_stack_without_squeezing_input(cx: &mut gpui::TestAppC
     assert!(queue.bottom() <= input.top());
     let first = vcx.debug_bounds("queued-prompt-0").unwrap();
     let second = vcx.debug_bounds("queued-prompt-1").unwrap();
+    assert!(vcx.debug_bounds("queued-prompt-number-0-2").is_some());
+    assert!(vcx.debug_bounds("queued-prompt-number-1-3").is_some());
     assert!(first.bottom() < second.top(), "rows need breathing room");
     assert!(
         first.size.height >= px(24.),
