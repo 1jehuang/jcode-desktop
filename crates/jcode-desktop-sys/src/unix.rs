@@ -86,7 +86,12 @@ pub fn nice_on_spawn(command: &mut std::process::Command, nice: i32) {
 
 /// Whether child `pid` has exited, without reaping it (`waitid` with
 /// `WNOHANG | WNOWAIT`). Keeping the zombie pins the PID and process group.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "freebsd"
+))]
 pub fn child_exited_nowait(pid: u32) -> io::Result<bool> {
     // SAFETY: siginfo_t is plain data for which all-zero is a valid value.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -222,7 +227,12 @@ mod tests {
         assert_eq!(sid, pid);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "freebsd"
+    ))]
     #[test]
     fn exited_child_is_seen_but_not_reaped() {
         let mut child = Command::new("true").spawn().unwrap();

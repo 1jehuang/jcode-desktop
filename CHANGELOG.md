@@ -1,6 +1,6 @@
 ## What's new
 
-### Jcode Desktop 0.8.0
+### Jcode Desktop 0.8.1
 
 #### Highlights
 
@@ -14,6 +14,7 @@
 
 #### Fixes
 
+- Restored FreeBSD builds by enabling the process check used to stop background helpers safely.
 - Desktop checks every window before restarting and recovers when the local daemon fails to start.
 - Opening more windows no longer accumulates duplicate keyboard shortcuts.
 
