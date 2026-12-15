@@ -1,5 +1,18 @@
 <!doctype html><html><head><meta charset="utf-8"><style>
-*{box-sizing:border-box}body{margin:0;padding:24px;background:#fff;color:#111;font:14px Inter,Arial,sans-serif}h1{font-size:24px;letter-spacing:-.7px;margin:0 0 8px}p{margin:0 0 16px}.muted{color:#666;font-size:12px}.controls{display:flex;align-items:center;gap:12px;margin:20px 0}input{accent-color:#111}.pair{border-top:1px solid #ddd;padding:20px 0}.label{font:10px Inter,Arial,sans-serif;color:#666;letter-spacing:1px;margin-bottom:6px}.you{font-family:var(--you);font-size:var(--size,17px);margin:14px 0 18px;padding-left:14px;border-left:2px solid #bbb}.ai{font-family:var(--ai);font-size:var(--size,17px);line-height:1.65}button{background:#fff;color:#111;border:1px solid #bbb;padding:7px 12px;cursor:pointer;font:12px Inter,Arial,sans-serif}button:hover{background:#eee}.title{display:flex;justify-content:space-between;align-items:center;gap:12px}.selected{border-left:3px solid #111;padding-left:14px}#choice{min-height:20px;margin:12px 0;font-size:13px}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--jc-bg,#fff);color:var(--jc-text,#111);font:14px Inter,Arial,sans-serif}
+h1{font-size:24px;letter-spacing:-.7px;margin:0 0 8px}p{margin:0 0 16px}
+.muted{color:var(--jc-muted,#666);font-size:12px}
+.controls{display:flex;align-items:center;gap:12px;margin:20px 0}
+input{accent-color:var(--jc-accent,#111)}
+.pair{border-top:1px solid var(--jc-border,#ddd);padding:20px 0}
+.label{font:10px Inter,Arial,sans-serif;color:var(--jc-muted,#666);letter-spacing:1px;margin-bottom:6px}
+.you{font-family:var(--you);font-size:var(--size,17px);margin:14px 0 18px}
+.ai{font-family:var(--ai);font-size:var(--size,17px);line-height:1.65}
+button{background:var(--jc-surface,#fff);color:inherit;border:1px solid var(--jc-border,#bbb);border-radius:99px;padding:7px 12px;cursor:pointer;font:12px Inter,Arial,sans-serif}
+button:hover,.selected button{border-color:var(--jc-accent,#777);color:var(--jc-accent,#333)}
+.title{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#choice{min-height:20px;margin:12px 0;font-size:13px;color:var(--jc-accent,#333)}
 </style></head><body>
 <h1>Two voices. Different type.</h1><p class="muted">Live font samples inside your conversation. Choose a pairing, then tell Jcode its number. This does not change your settings.</p>
 <div class="controls"><label for="size">Text size</label><input id="size" type="range" min="14" max="24" value="17"><span id="value">17 px</span><button id="reset">Reset</button></div>

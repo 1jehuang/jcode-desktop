@@ -38,6 +38,16 @@ change app settings or send a message. The user can tell the agent their choice.
 
 ## Surface
 
+- **CSS** opens the styling controls for this preview. **Desktop theme** follows
+  the selected app palette. **Original** removes that preset. Type additional
+  rules and choose **Apply CSS** to restyle the current document without
+  resetting its controls. **Reset** clears overrides and restores the preset.
+  Overrides are local to the mounted card, not saved to history or copied with
+  the original source. Both modes allow up to 16 KiB of overrides.
+- The preset uses a low-priority CSS layer, so explicit document styles win.
+  Use `var(--jc-bg, white)`, `var(--jc-text, black)` and `var(--jc-accent, teal)`
+  to follow the app theme with standalone fallbacks. Also available: `--jc-muted`,
+  `--jc-surface`, `--jc-border`, `--jc-link`, `--jc-font`, `--jc-mono`.
 - Native message card with **Source**, **Copy**, **Expand/Collapse**, and
   **Pause/Retry** controls. Copy copies source, not browser-selected text.
 - Browser-rendered pixels at 2x density, clipped and laid out by GPUI. A private
@@ -73,7 +83,8 @@ vulnerabilities are impossible. Keep WebKitGTK updated. There is no hostile-code
 container with a hard per-preview memory quota yet.
 
 Limits: 256 KiB UTF-8 source, three active previews, bounded command/frame queues,
-1600×900 CSS viewport, 8 MiB PNG frames, initial-render and hung-snapshot timeouts.
+1600×900 CSS viewport, 3200×1800 maximum binary BGRA frames, initial-render and hung-snapshot timeouts.
+Only the newest pending frame is kept, so dragging doesn't build up a backlog.
 Old decoded images are evicted. Unmount/pause stops the helper and its private
 process group. Unsupported platforms or missing runtime dependencies show an
 error card with source/copy still available. No sandbox-disabling fallback exists.

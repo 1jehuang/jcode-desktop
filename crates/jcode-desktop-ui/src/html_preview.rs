@@ -1,12 +1,13 @@
 //! Sandboxed, opt-in HTML artifacts. GPUI owns layout/clipping and input while
 //! an isolated WebKit process paints at 2x resolution. Never execute chat HTML
 //! in the host app, and never grant the document an app-command bridge.
-use crate::theme::Theme;
-use base64::Engine;
+use crate::input::PromptInput;
+use crate::theme::{Theme, ThemePreset};
 use gpui::{
     App, Bounds, Context, FocusHandle, ImageSource, IntoElement, MouseButton, Pixels, Render,
     RenderOnce, SharedString, Task, Window, canvas, div, img, prelude::*, px,
 };
+use jcode_sdk::api::inline_html::{Document, MAX_BYTES as MAX_SOURCE};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -22,8 +23,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use jcode_sdk::api::inline_html::{Document, MAX_BYTES as MAX_SOURCE};
-const MAX_OUTPUT: u64 = 12 * 1024 * 1024;
+#[path = "html_preview_style.rs"]
+mod style;
+use style::{Styles, pill};
+
+const MAX_HEADER: u64 = 64 * 1024;
 const RUNTIME: &str = include_str!("html_preview_runtime.py");
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -85,6 +89,7 @@ impl Drop for Slot {
 impl Worker {
     fn start(
         source: String,
+        css: String,
         ids: crate::image_cache::ImageIds,
     ) -> Result<(Self, async_channel::Receiver<Update>), String> {
         if source.len() > MAX_SOURCE {
@@ -105,12 +110,12 @@ impl Worker {
         }
         let slot = Slot;
         let (commands, receiver) = mpsc::sync_channel::<Value>(128);
-        let (updates, output) = async_channel::bounded(2);
+        let (updates, output) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _slot = slot;
-            let result = run_worker(source, receiver, updates.clone(), ids);
+            let result = run_worker(source, css, receiver, updates.clone(), ids);
             if let Err(error) = result {
-                let _ = updates.send_blocking(Update::Error(error));
+                let _ = updates.force_send(Update::Error(error));
             }
         });
         Ok((Self { commands }, output))
@@ -120,8 +125,22 @@ impl Worker {
     }
 }
 
+// A small JSON header is followed immediately by tightly packed BGRA. Read
+// from the same buffer so bytes prefetched with the header are not lost.
+fn read_frame(reader: &mut impl Read, header: &Value) -> std::io::Result<image::RgbaImage> {
+    let (Some(w @ 1..=3200), Some(h @ 1..=1800)) =
+        (header["width"].as_u64(), header["height"].as_u64())
+    else {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
+    let mut frame = image::RgbaImage::new(w as u32, h as u32);
+    reader.read_exact(frame.as_mut())?;
+    Ok(frame)
+}
+
 fn run_worker(
     source: String,
+    css: String,
     commands: mpsc::Receiver<Value>,
     updates: async_channel::Sender<Update>,
     ids: crate::image_cache::ImageIds,
@@ -154,11 +173,11 @@ fn run_worker(
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = String::new();
-            match reader.by_ref().take(MAX_OUTPUT + 1).read_line(&mut line) {
+            match reader.by_ref().take(MAX_HEADER + 1).read_line(&mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(_) if line.len() as u64 > MAX_OUTPUT => {
+                Ok(_) if line.len() as u64 > MAX_HEADER => {
                     let _ = updates
-                        .send_blocking(Update::Error("Preview output exceeded its limit.".into()));
+                        .force_send(Update::Error("Preview output exceeded its limit.".into()));
                     break;
                 }
                 _ => {}
@@ -168,32 +187,14 @@ fn run_worker(
             };
             let update = match value["type"].as_str() {
                 Some("frame") => {
+                    let Ok(frame) = read_frame(&mut reader, &value) else {
+                        let _ = updates.force_send(Update::Error(
+                            "Invalid or incomplete preview frame.".into(),
+                        ));
+                        break;
+                    };
                     seen.store(1, Ordering::Relaxed);
-                    let Some(encoded) = value["png"].as_str() else {
-                        continue;
-                    };
-                    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded)
-                    else {
-                        continue;
-                    };
-                    let mut decoder = image::ImageReader::with_format(
-                        std::io::Cursor::new(bytes),
-                        image::ImageFormat::Png,
-                    );
-                    let mut limits = image::Limits::default();
-                    limits.max_image_width = Some(3200);
-                    limits.max_image_height = Some(1800);
-                    decoder.limits(limits);
-                    let Ok(decoded) = decoder.decode() else {
-                        continue;
-                    };
-                    let mut rgba = decoded.to_rgba8();
-                    // GPUI textures use BGRA. Decode off the UI thread, then
-                    // hand it a ready frame instead of accumulating asset jobs.
-                    for pixel in rgba.pixels_mut() {
-                        pixel.0.swap(0, 2);
-                    }
-                    Update::Frame(ids.render(vec![image::Frame::new(rgba)]))
+                    Update::Frame(ids.render(vec![image::Frame::new(frame)]))
                 }
                 Some("error") => Update::Error(
                     value["message"]
@@ -203,7 +204,8 @@ fn run_worker(
                 ),
                 _ => continue,
             };
-            if updates.send_blocking(update).is_err() {
+            // A delayed UI should show the newest frame, not replay stale drag positions.
+            if updates.force_send(update).is_err() {
                 break;
             }
         }
@@ -216,7 +218,7 @@ fn run_worker(
         };
     let started = Instant::now();
     let result = (|| {
-        write_command(&mut stdin, &json!({"type":"load", "html":source}))
+        write_command(&mut stdin, &json!({"type":"load", "html":source,"css":css}))
             .map_err(|e| e.to_string())?;
         loop {
             match commands.recv_timeout(Duration::from_millis(100)) {
@@ -226,7 +228,7 @@ fn run_worker(
             }
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 return Err(format!(
-                    "HTML runtime exited ({status}). Install python-gobject, python-cairo, webkit2gtk-4.1 and xorg-server-xvfb."
+                    "HTML runtime exited ({status}). Check Python GI, WebKitGTK 6.0 or 4.1, and Xvfb."
                 ));
             }
             if first_frame.load(Ordering::Relaxed) == 0
@@ -274,6 +276,7 @@ pub(crate) fn test_instance_ids(source: &str, cx: &App) -> Vec<gpui::EntityId> {
 }
 
 struct Preview {
+    styles: Styles,
     source: String,
     image: Option<Arc<gpui::RenderImage>>,
     error: Option<String>,
@@ -298,6 +301,7 @@ impl Preview {
                 .push(id);
         }
         let mut this = Self {
+            styles: Styles::default(),
             source,
             image: None,
             error: None,
@@ -328,7 +332,11 @@ impl Preview {
             return;
         }
         self.error = None;
-        match Worker::start(self.source.clone(), crate::image_cache::ImageIds::get(cx)) {
+        match Worker::start(
+            self.source.clone(),
+            self.styles.css(),
+            crate::image_cache::ImageIds::get(cx),
+        ) {
             Ok((worker, updates)) => {
                 self.worker = Some(worker);
                 self.task = Some(cx.spawn(async move |view, cx| {
@@ -387,91 +395,114 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _render_scope = crate::render_stats::scope("Preview");
         let theme = Theme::global();
-        let copy = self.source.clone();
-        let mut root = div()
-            .id("html-preview-card")
-            .debug_selector(|| "html-preview-card".into())
-            .w_full()
-            .min_w_0()
-            .my_2()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.CODE_BORDER)
-            .rounded_md()
-            .bg(theme.CODE_BG)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .text_size(px(11.0))
-                    .text_color(theme.TEXT_DIM)
-                    .bg(theme.CODE_HEADER_BG)
-                    .child("HTML preview · isolated · offline")
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .id("html-source")
-                                    .cursor_pointer()
-                                    .child(if self.show_source {
-                                        "Preview"
-                                    } else {
-                                        "Source"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_source = !this.show_source;
+        if self.styles.themed && self.styles.preset != Theme::active_preset() {
+            self.sync_style();
+        }
+        let mut root =
+            div()
+                .id("html-preview-card")
+                .debug_selector(|| "html-preview-card".into())
+                .w_full()
+                .min_w_0()
+                .my_2()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme.CODE_BORDER)
+                .rounded_xl()
+                .bg(theme.CODE_BG)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .text_size(px(11.))
+                        .text_color(theme.TEXT_DIM)
+                        .bg(theme.CODE_HEADER_BG)
+                        .child("HTML · isolated · offline")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(pill("html-css", "CSS", self.styles.open).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.styles.open = !this.styles.open;
+                                        this.show_source = false;
                                         cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("html-copy")
-                                    .cursor_pointer()
-                                    .child("Copy")
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            copy.clone(),
-                                        ))
                                     }),
-                            )
-                            .child(
-                                div()
-                                    .id("html-expand")
-                                    .cursor_pointer()
-                                    .child(if self.expanded { "Collapse" } else { "Expand" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.expanded = !this.expanded;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("html-pause")
-                                    .cursor_pointer()
-                                    .child(if self.worker.is_some() {
-                                        "Pause"
-                                    } else {
-                                        "Retry"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.worker.is_some() {
-                                            this.worker = None;
-                                            this.task = None;
+                                ))
+                                .child(
+                                    pill(
+                                        "html-source",
+                                        if self.show_source {
+                                            "Preview"
                                         } else {
-                                            this.start(cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            );
+                                            "Source"
+                                        },
+                                        self.show_source,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.show_source = !this.show_source;
+                                            this.styles.open = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(pill("html-copy", "Copy", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            this.source.clone(),
+                                        ));
+                                    },
+                                )))
+                                .child(
+                                    pill(
+                                        "html-expand",
+                                        if self.expanded { "Collapse" } else { "Expand" },
+                                        self.expanded,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.expanded = !this.expanded;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    pill(
+                                        "html-pause",
+                                        if self.worker.is_some() {
+                                            "Pause"
+                                        } else {
+                                            "Retry"
+                                        },
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if this.worker.is_some() {
+                                                this.worker = None;
+                                                this.task = None;
+                                            } else {
+                                                this.start(cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                );
+        if self.styles.open {
+            root = root.child(self.style_controls(cx));
+        }
         if self.show_source {
             return root.child(crate::markdown::code_block("html", &self.source, window));
         }
@@ -582,6 +613,20 @@ mod tests {
     }
 
     #[test]
+    fn binary_frames_are_bounded_and_do_not_consume_the_next_header() {
+        let mut input = &b"\n\0\xff\x7bnext"[..];
+        let header = json!({"width":1,"height":1});
+        assert_eq!(
+            read_frame(&mut input, &header).unwrap().into_raw(),
+            [10, 0, 255, 123]
+        );
+        assert_eq!(input, b"next");
+        assert!(read_frame(&mut input, &json!({"width":3201,"height":1800})).is_err());
+        assert!(read_frame(&mut input, &json!({"width":1,"height":0})).is_err());
+        assert!(read_frame(&mut input, &json!({"width":2,"height":1})).is_err());
+    }
+
+    #[test]
     fn input_tracks_scaled_browser_surface() {
         assert_eq!(
             browser_position((1200.0, 210.0), (2400.0, 420.0), (1600, 420)),
@@ -597,6 +642,7 @@ mod tests {
         assert!(
             Worker::start(
                 "x".repeat(MAX_SOURCE + 1),
+                String::new(),
                 crate::image_cache::ImageIds::default()
             )
             .is_err()
