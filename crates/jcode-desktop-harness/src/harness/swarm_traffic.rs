@@ -1,5 +1,7 @@
 //! Session-filtered graph history. Store only changed frames and bounded delivery metadata.
 use super::swarm_graph::Node;
+#[path = "swarm_replay.rs"]
+mod reconstruction;
 pub use jcode_base::swarm_traffic::{Flight, deliveries, recent};
 use std::{
     collections::VecDeque,
@@ -110,6 +112,7 @@ impl Timeline {
             }
         };
         Replay {
+            captions: Vec::new(),
             travel,
             frames: self
                 .frames
@@ -126,11 +129,19 @@ impl Timeline {
 }
 
 pub struct Replay {
+    captions: Vec<(f32, String)>,
     travel: f32,
     frames: Vec<(f32, Arc<[Node]>)>,
     events: Vec<(f32, Flight)>,
 }
 impl Replay {
+    pub fn caption(&self, elapsed: f32) -> Option<&str> {
+        self.captions
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= elapsed)
+            .map(|(_, s)| s.as_str())
+    }
     pub fn nodes(&self, elapsed: f32) -> Option<&[Node]> {
         self.frames
             .iter()

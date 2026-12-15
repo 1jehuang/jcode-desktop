@@ -26,6 +26,7 @@ pub(super) struct Graph {
     seen: Option<HashMap<String, Instant>>,
     flights: Vec<(Instant, Flight)>,
     fixture: bool,
+    preparing: bool,
     timeline: Timeline,
     playback: Option<(Instant, Replay)>,
     hints: Vec<String>,
@@ -94,7 +95,12 @@ impl State {
             });
             let g = state.graph.as_mut().unwrap();
             let now = SystemTime::now();
-            g.timeline.observe(now, &g.nodes);
+            for count in 1..=g.nodes.len() {
+                g.timeline.observe(
+                    now - Duration::from_secs((5 - count as u64) * 6),
+                    &g.nodes[..count],
+                );
+            }
             for (i, (_, flight)) in g.flights.iter().enumerate() {
                 g.timeline
                     .record(now - Duration::from_secs(10 * i as u64), flight.clone());
@@ -211,6 +217,35 @@ impl Graph {
         (elapsed < REPLAY_SECONDS).then_some((elapsed, replay))
     }
 
+    fn request_replay(&mut self, cx: &mut Context<Panel>) {
+        if self.preparing {
+            return;
+        }
+        if self.fixture || self.playing().is_some() {
+            self.toggle_replay();
+            cx.notify();
+            return;
+        }
+        let timeline = self.timeline.clone();
+        let nodes = self.nodes.clone();
+        self.preparing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let replay = cx
+                .background_executor()
+                .spawn(async move { timeline.full_replay(&nodes) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if let Some(graph) = panel.orchestration.as_mut().and_then(|s| s.graph.as_mut()) {
+                    graph.preparing = false;
+                    graph.playback = Some((Instant::now(), replay));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn toggle_replay(&mut self) {
         self.playback = if self.playing().is_some() {
             None
@@ -234,6 +269,7 @@ impl Graph {
         let nodes = playing
             .and_then(|(elapsed, replay)| replay.nodes(elapsed))
             .unwrap_or(&self.nodes);
+        let ready = !self.preparing && !nodes.is_empty();
         let mut view = div()
             .size_full()
             .flex()
@@ -271,17 +307,15 @@ impl Graph {
                             .px_3()
                             .py_1()
                             .bg(t.ACCENT_DIM)
-                            .text_color(if self.timeline.available() {
-                                t.TEXT
-                            } else {
-                                t.TEXT_DIM
-                            })
-                            .child(if let Some((elapsed, _)) = playing {
-                                format!("Live · {:.1}s left", REPLAY_SECONDS - elapsed)
+                            .text_color(if ready { t.TEXT } else { t.TEXT_DIM })
+                            .child(if self.preparing {
+                                "Loading history…".to_string()
+                            } else if let Some((elapsed, _)) = playing {
+                                format!("Stop · {:.1}s left", REPLAY_SECONDS - elapsed)
                             } else {
                                 "Replay 5s".to_string()
                             })
-                            .when(self.timeline.available(), |button| {
+                            .when(ready, |button| {
                                 button
                                     .cursor_pointer()
                                     .hover(|el| el.bg(t.HEADER_BG))
@@ -291,12 +325,11 @@ impl Graph {
                                             .as_mut()
                                             .and_then(|state| state.graph.as_mut())
                                         {
-                                            g.toggle_replay();
-                                            cx.notify();
+                                            g.request_replay(cx);
                                         }
                                     }))
                             })
-                            .when(!self.timeline.available(), |button| {
+                            .when(!ready, |button| {
                                 button.tooltip(|_, cx| {
                                     cx.new(|_| MeterTooltip("Waiting for swarm activity".into()))
                                         .into()
@@ -316,7 +349,32 @@ impl Graph {
                     .child(div().text_color(gold()).child("In progress"))
                     .child("Pending"),
             );
-        if playing.is_none() {
+        if let Some((elapsed, replay)) = playing {
+            let caption = replay.caption(elapsed).unwrap_or("Swarm activity");
+            view = view.child(
+                div()
+                    .mx_4()
+                    .mb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(t.TEXT)
+                            .child(format!("Replay · {caption}")),
+                    )
+                    .child(
+                        div().h(px(3.)).rounded_full().bg(t.ACCENT_DIM).child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(t.ACCENT)
+                                .w(gpui::relative(elapsed / REPLAY_SECONDS)),
+                        ),
+                    ),
+            );
+        } else {
             for hint in &self.hints {
                 view = view.child(div().px_4().pb_1().text_color(gold()).child(hint.clone()));
             }
@@ -680,7 +738,8 @@ mod tests {
         let mut graph = State::screenshot(true).graph.unwrap();
         graph.toggle_replay();
         graph.nodes.clear();
-        assert_eq!(graph.playing().unwrap().1.nodes(0.).unwrap().len(), 4);
+        assert_eq!(graph.playing().unwrap().1.nodes(0.).unwrap().len(), 1);
+        assert_eq!(graph.playing().unwrap().1.nodes(4.9).unwrap().len(), 4);
         graph.playback.as_mut().unwrap().0 -= Duration::from_secs(5);
         assert!(graph.playing().is_none());
         graph.toggle_replay();

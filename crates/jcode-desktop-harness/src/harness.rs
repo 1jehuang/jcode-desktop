@@ -8,6 +8,7 @@
 //! time, because a connection re-serves its already-attached session.
 
 pub mod swarm_graph;
+pub mod swarm_history;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
