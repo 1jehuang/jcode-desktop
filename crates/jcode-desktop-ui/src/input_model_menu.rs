@@ -225,7 +225,7 @@ impl AuthKind {
             | M::CodeAssistOAuth
             | M::Copilot
             | M::Cursor
-            | M::AntigravityHttps
+            | M::Antigravity
             | M::GrokBuild => Self::Account,
             M::AnthropicApiKey | M::OpenAIApiKey | M::OpenRouter | M::OpenAiCompatible { .. } => {
                 Self::ApiKey
