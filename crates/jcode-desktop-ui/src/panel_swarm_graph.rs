@@ -1,15 +1,15 @@
 //! Session-scoped swarm view. Only delivery metadata drives travelling pulses.
 use super::*;
 use crate::harness::{
-    swarm_graph::{Node, snapshot},
-    swarm_traffic::{Flight, recent},
+    swarm_graph::{Node, diagnostics, snapshot},
+    swarm_traffic::{Flight, REPLAY_SECONDS, Replay, Timeline, deliveries},
 };
 use crate::panel::usage::MeterTooltip;
 use gpui::{AnyElement, FocusHandle, PathBuilder, Rgba, canvas, point};
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::{PI, TAU},
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 const FLIGHT: f32 = 1.45;
@@ -26,6 +26,9 @@ pub(super) struct Graph {
     seen: Option<HashMap<String, Instant>>,
     flights: Vec<(Instant, Flight)>,
     fixture: bool,
+    timeline: Timeline,
+    playback: Option<(Instant, Replay)>,
+    hints: Vec<String>,
 }
 
 impl State {
@@ -89,6 +92,14 @@ impl State {
                 ],
                 ..Default::default()
             });
+            let g = state.graph.as_mut().unwrap();
+            let now = SystemTime::now();
+            g.timeline.observe(now, &g.nodes);
+            for (i, (_, flight)) in g.flights.iter().enumerate() {
+                g.timeline
+                    .record(now - Duration::from_secs(10 * i as u64), flight.clone());
+            }
+            g.hints = diagnostics(&g.nodes, 14, 4500, 1, 60);
         }
         state
     }
@@ -97,7 +108,6 @@ impl State {
 impl Panel {
     pub(crate) fn new_graph(
         id: String,
-        opener: SessionOpener,
         bridge: crate::harness::Bridge,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -122,15 +132,16 @@ impl Panel {
                 _poll: None,
             }
         };
-        state.opener = Some(opener);
         if !fixture && !cfg!(test) {
             state._poll = Some(cx.spawn(async move |this, cx| {
+                let mut initial = true;
                 loop {
                     let session = id.clone();
                     let (nodes, events) = cx
                         .background_executor()
-                        .spawn(async move { (snapshot(&session), recent()) })
+                        .spawn(async move { (snapshot(&session), deliveries(initial)) })
                         .await;
+                    initial = false;
                     if this
                         .update(cx, |panel, cx| {
                             let Some(state) = panel.orchestration.as_mut() else {
@@ -158,10 +169,12 @@ impl Panel {
 }
 
 impl Graph {
-    fn refresh(&mut self, nodes: Vec<Node>, events: Vec<Flight>) -> bool {
+    fn refresh(&mut self, nodes: Vec<Node>, events: Vec<(SystemTime, Flight)>) -> bool {
         let changed = self.nodes != nodes;
         self.nodes = nodes;
         let now = Instant::now();
+        let wall = SystemTime::now();
+        self.timeline.observe(wall, &self.nodes);
         self.flights
             .retain(|(start, _)| now.duration_since(*start).as_secs_f32() < FLIGHT);
         let ids: HashSet<_> = self
@@ -174,16 +187,36 @@ impl Graph {
         let seen = self.seen.get_or_insert_with(HashMap::new);
         // A busy writer can cause an empty poll. Keep IDs beyond the feed's 5s TTL.
         seen.retain(|_, at| now.duration_since(*at) < Duration::from_secs(6));
-        for event in events {
+        for (at, event) in events {
             if seen.insert(event.id.clone(), now).is_none()
-                && !initial
                 && ids.contains(event.from.as_str())
                 && ids.contains(event.to.as_str())
             {
-                self.flights.push((now, event));
+                self.timeline.record(at, event.clone());
+                if !initial {
+                    self.flights.push((now, event));
+                }
             }
         }
-        changed || !self.flights.is_empty()
+        let (messages, tokens, done, seconds) = self.timeline.metrics(wall);
+        let hints = diagnostics(&self.nodes, messages, tokens, done, seconds);
+        let updated = hints != self.hints;
+        self.hints = hints;
+        changed || updated || !self.flights.is_empty()
+    }
+
+    fn playing(&self) -> Option<(f32, &Replay)> {
+        let (start, replay) = self.playback.as_ref()?;
+        let elapsed = start.elapsed().as_secs_f32();
+        (elapsed < REPLAY_SECONDS).then_some((elapsed, replay))
+    }
+
+    fn toggle_replay(&mut self) {
+        self.playback = if self.playing().is_some() {
+            None
+        } else {
+            Some((Instant::now(), self.timeline.replay()))
+        };
     }
 
     pub(super) fn render(
@@ -191,9 +224,16 @@ impl Graph {
         state: &State,
         focus: &FocusHandle,
         window: &mut Window,
-        _cx: &mut Context<Panel>,
+        cx: &mut Context<Panel>,
     ) -> AnyElement {
         let t = Theme::global();
+        let playing = self.playing();
+        if playing.is_some() {
+            window.request_animation_frame();
+        }
+        let nodes = playing
+            .and_then(|(elapsed, replay)| replay.nodes(elapsed))
+            .unwrap_or(&self.nodes);
         let mut view = div()
             .size_full()
             .flex()
@@ -208,7 +248,8 @@ impl Graph {
                     .pt_4()
                     .pb_2()
                     .flex()
-                    .items_baseline()
+                    .items_center()
+                    .flex_wrap()
                     .gap_3()
                     .child(
                         div()
@@ -219,9 +260,49 @@ impl Graph {
                     )
                     .child(format!(
                         "{} sessions · {} running",
-                        self.nodes.len(),
-                        self.nodes.iter().filter(|n| n.session.running).count()
-                    )),
+                        nodes.len(),
+                        nodes.iter().filter(|n| n.session.running).count()
+                    ))
+                    .child(
+                        div()
+                            .id("graph-replay")
+                            .debug_selector(|| "graph-replay".into())
+                            .rounded_full()
+                            .px_3()
+                            .py_1()
+                            .bg(t.ACCENT_DIM)
+                            .text_color(if self.timeline.available() {
+                                t.TEXT
+                            } else {
+                                t.TEXT_DIM
+                            })
+                            .child(if let Some((elapsed, _)) = playing {
+                                format!("Live · {:.1}s left", REPLAY_SECONDS - elapsed)
+                            } else {
+                                "Replay 5s".to_string()
+                            })
+                            .when(self.timeline.available(), |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|el| el.bg(t.HEADER_BG))
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        if let Some(g) = panel
+                                            .orchestration
+                                            .as_mut()
+                                            .and_then(|state| state.graph.as_mut())
+                                        {
+                                            g.toggle_replay();
+                                            cx.notify();
+                                        }
+                                    }))
+                            })
+                            .when(!self.timeline.available(), |button| {
+                                button.tooltip(|_, cx| {
+                                    cx.new(|_| MeterTooltip("Waiting for swarm activity".into()))
+                                        .into()
+                                })
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -235,7 +316,12 @@ impl Graph {
                     .child(div().text_color(gold()).child("In progress"))
                     .child("Pending"),
             );
-        if self.nodes.is_empty() {
+        if playing.is_none() {
+            for hint in &self.hints {
+                view = view.child(div().px_4().pb_1().text_color(gold()).child(hint.clone()));
+            }
+        }
+        if nodes.is_empty() {
             return view
                 .child(div().p_4().child(if state.loaded {
                     "Session unavailable"
@@ -244,15 +330,14 @@ impl Graph {
                 }))
                 .into_any_element();
         }
-        let ids: HashMap<_, _> = self
-            .nodes
+        let ids: HashMap<_, _> = nodes
             .iter()
             .enumerate()
             .map(|(i, n)| (n.session.session_id.as_str(), i))
             .collect();
         let mut edges = Vec::new();
-        let mut inputs = vec![vec![]; self.nodes.len()];
-        for (i, n) in self.nodes.iter().enumerate() {
+        let mut inputs = vec![vec![]; nodes.len()];
+        for (i, n) in nodes.iter().enumerate() {
             for (key, dependency) in n
                 .dependencies
                 .iter()
@@ -269,8 +354,7 @@ impl Graph {
             }
         }
         let rows = jcode_desktop_model::swarm_layout::tiers(&inputs);
-        let rings = self
-            .nodes
+        let rings = nodes
             .iter()
             .map(|n| n.session.todos.len().div_ceil(18))
             .max()
@@ -281,7 +365,7 @@ impl Graph {
         let pitch = 228. + 2. * extra;
         let width = rows.iter().map(Vec::len).max().unwrap_or(1) as f32 * cell;
         let height = (rows.len() - 1) as f32 * pitch + 178. + 2. * extra;
-        let mut positions = vec![(0., 0.); self.nodes.len()];
+        let mut positions = vec![(0., 0.); nodes.len()];
         for (row, indices) in rows.iter().enumerate() {
             for (col, &i) in indices.iter().enumerate() {
                 positions[i] = (
@@ -291,20 +375,27 @@ impl Graph {
             }
         }
         let mut pulses = vec![];
-        for (start, event) in &self.flights {
-            let progress = if self.fixture {
-                0.47
-            } else {
-                start.elapsed().as_secs_f32() / FLIGHT
-            };
-            if progress >= 1. {
-                continue;
-            }
+        let active: Vec<_> = if let Some((elapsed, replay)) = playing {
+            replay.pulses(elapsed).collect()
+        } else {
+            self.flights
+                .iter()
+                .filter_map(|(start, event)| {
+                    let progress = if self.fixture {
+                        0.47
+                    } else {
+                        start.elapsed().as_secs_f32() / FLIGHT
+                    };
+                    (progress < 1.).then_some((progress, event))
+                })
+                .collect()
+        };
+        for (progress, event) in active {
             let (Some(&a), Some(&b)) = (ids.get(event.from.as_str()), ids.get(event.to.as_str()))
             else {
                 continue;
             };
-            if !self.fixture && pulses.is_empty() {
+            if playing.is_none() && !self.fixture && pulses.is_empty() {
                 window.request_animation_frame();
             }
             let reverse = edges.iter().any(|&(x, y, _)| x == b && y == a);
@@ -405,8 +496,8 @@ impl Graph {
             .absolute()
             .size_full(),
         );
-        for (i, n) in self.nodes.iter().enumerate() {
-            plane = plane.child(worker(i, n, positions[i], extra, state.opener.clone()));
+        for (i, n) in nodes.iter().enumerate() {
+            plane = plane.child(worker(i, n, positions[i], extra));
         }
         view = view.child(
             div()
@@ -438,7 +529,7 @@ impl Graph {
                 .child("Arrow: dependency · Dashed: reports to")
                 .child(div().text_color(cyan()).child("Message"))
                 .child(div().text_color(gold()).child("Report"))
-                .child("Larger dots carry more tokens · Click a worker to open"),
+                .child("Larger dots carry more tokens · Hover for details"),
         )
         .into_any_element()
     }
@@ -449,13 +540,7 @@ fn cyan() -> Rgba {
 fn gold() -> Rgba {
     gpui::rgb(0xe9a846)
 }
-fn worker(
-    i: usize,
-    n: &Node,
-    (x, y): (f32, f32),
-    extra: f32,
-    opener: Option<SessionOpener>,
-) -> impl IntoElement {
+fn worker(i: usize, n: &Node, (x, y): (f32, f32), extra: f32) -> impl IntoElement {
     let t = Theme::global();
     let accent = if n.parent.is_none() {
         gpui::rgb(0x9983f5)
@@ -478,7 +563,6 @@ fn worker(
             .map(|_| format!("{label} context used"))
             .unwrap_or_else(|| "Context unavailable".into())
     );
-    let target = n.session.as_unfinished();
     let mut node = div().absolute().left(px(x)).top(px(y)).size(px(0.));
     node = node.child(
         div()
@@ -494,15 +578,8 @@ fn worker(
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .hover(|el| el.border_color(t.TEXT))
             .tooltip(move |_, cx| cx.new(|_| MeterTooltip(hint.clone())).into())
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                if let Some(open) = &opener {
-                    open(target.clone(), window, cx);
-                    cx.stop_propagation();
-                }
-            })
             .child(
                 canvas(
                     |_, _, _| (),
@@ -599,6 +676,18 @@ fn worker(
 mod tests {
     use super::*;
     #[test]
+    fn replay_freezes_state_and_returns_to_live() {
+        let mut graph = State::screenshot(true).graph.unwrap();
+        graph.toggle_replay();
+        graph.nodes.clear();
+        assert_eq!(graph.playing().unwrap().1.nodes(0.).unwrap().len(), 4);
+        graph.playback.as_mut().unwrap().0 -= Duration::from_secs(5);
+        assert!(graph.playing().is_none());
+        graph.toggle_replay();
+        graph.toggle_replay();
+        assert!(graph.playing().is_none());
+    }
+    #[test]
     fn message_size_scales_and_stays_readable() {
         assert_eq!(pulse_radius(None), 4.);
         let radii = [1, 16, 128, 512, 2048].map(|n| pulse_radius(Some(n)));
@@ -610,12 +699,17 @@ mod tests {
     fn only_new_local_deliveries_animate_once() {
         let nodes = State::screenshot(true).graph.unwrap().nodes;
         let mut graph = Graph::default();
-        let event = |id: &str, to: &str| Flight {
-            id: id.into(),
-            from: "1".into(),
-            to: to.into(),
-            report: to == "0",
-            estimated_tokens: Some(32),
+        let event = |id: &str, to: &str| {
+            (
+                SystemTime::now(),
+                Flight {
+                    id: id.into(),
+                    from: "1".into(),
+                    to: to.into(),
+                    report: to == "0",
+                    estimated_tokens: Some(32),
+                },
+            )
         };
         graph.refresh(nodes.clone(), vec![event("old", "0")]);
         assert!(graph.flights.is_empty());
