@@ -211,6 +211,7 @@ fn pinned_task_selection_copies_without_collapsing_card(cx: &mut gpui::TestAppCo
                 blocked_by: vec![],
                 confidence: None,
                 completion_confidence: None,
+                ..Default::default()
             }],
             plan: TodoCardPlan {
                 user_intention: Some("Copy task text".into()),
@@ -224,16 +225,23 @@ fn pinned_task_selection_copies_without_collapsing_card(cx: &mut gpui::TestAppCo
         drag_copy(vcx, "selectable-text-pinned-todo-task-0-0"),
         "Make βeta selectable"
     );
-    // Group headers render uppercase (TUI style, be2bc0e); the copy is
-    // what is shown.
+    // The shared card keeps the lane's natural case in either view.
     assert_eq!(
         drag_copy(vcx, "selectable-text-pinned-todo-group-0"),
-        "SELECTION"
+        "Selection"
     );
     assert_eq!(
         drag_copy(vcx, "selectable-text-pinned-todo-intention"),
         "Copy task text"
     );
+    assert!(!panel.read_with(vcx, |panel, _| panel.todos_expanded));
+    let toggle = vcx.debug_bounds("pinned-todo-chevron").unwrap();
+    vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    assert_eq!(
+        drag_copy(vcx, "selectable-text-pinned-todo-task-0-0"),
+        "Make βeta selectable"
+    );
+    assert!(panel.read_with(vcx, |panel, _| panel.todos_expanded));
 }
 
 #[gpui::test]

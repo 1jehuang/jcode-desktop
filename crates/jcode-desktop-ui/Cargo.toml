@@ -27,6 +27,7 @@ jcode-provider-core = { path = "../../../jcode/crates/jcode-provider-core" }
 jcode-fuzzy = { path = "../../../jcode/crates/jcode-fuzzy" }
 jcode_core = { package = "jcode-core", path = "../../../jcode/crates/jcode-core" }
 jcode-render-core = { path = "../../../jcode/crates/jcode-render-core" }
+jcode-gpui-components = { path = "../../../jcode/crates/jcode-gpui-components" }
 jcode-selfdev-types = { path = "../../../jcode/crates/jcode-selfdev-types" }
 syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-onig"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }

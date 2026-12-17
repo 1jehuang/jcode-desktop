@@ -90,6 +90,7 @@ fn payload() -> TodoCardPayload {
             blocked_by: vec![],
             confidence: None,
             completion_confidence: None,
+            ..Default::default()
         }],
         plan: TodoCardPlan::default(),
         goals: vec![],

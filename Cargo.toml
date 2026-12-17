@@ -42,7 +42,7 @@ jcode-desktop-updater = { path = "crates/jcode-desktop-updater" }
 jcode-desktop-voice = { path = "crates/jcode-desktop-voice" }
 
 [patch.crates-io]
-# Keep the orb library on the exact GPUI instance used by host and UI.
+# Keep shared components and thinking orbs on the host and UI's GPUI instance.
 gpui = { git = "https://github.com/1jehuang/gpui", rev = "2257af1a5628de64ff3ce385139aeb23e330bf74" }
 
 [package]

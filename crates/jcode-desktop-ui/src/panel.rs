@@ -103,6 +103,8 @@ mod latest;
 mod login;
 #[path = "panel_preview.rs"]
 mod preview;
+#[path = "panel_pinned_todo.rs"]
+mod pinned_todo;
 #[path = "panel_prompt.rs"]
 mod prompt;
 #[path = "panel_queue.rs"]
@@ -358,17 +360,32 @@ pub struct TodoCardPayload {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct TodoCardPlan {
     #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
     user_intention: Option<String>,
     #[serde(default, alias = "alignment_score", alias = "user_intention_alignment")]
     understands_user_intent: Option<jcode_base::todo::IntentUnderstanding>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct TodoCardItem {
+    #[serde(alias = "name")]
     content: String,
     status: String,
-    #[serde(default)]
+    #[serde(default, alias = "lane")]
     group: Option<String>,
+    #[serde(default, alias = "phase", alias = "wave")]
+    stage: Option<u32>,
+    #[serde(default)]
+    assigned_to: Option<String>,
+    #[serde(default)]
+    lane_owner: Option<String>,
+    #[serde(default)]
+    requires_user_auth: Option<jcode_sdk::todo::TodoUserAuth>,
+    #[serde(default)]
+    waiting_on: Option<Vec<String>>,
+    #[serde(default)]
+    waiting_reason: Option<String>,
     #[serde(default)]
     blocked_by: Vec<String>,
     #[serde(default)]
@@ -598,6 +615,7 @@ pub struct Panel {
     /// Shared by session navigation, tab rings, and minimap reads. None progress
     /// is cached too, so navigation never walks an unchanged todo-free history.
     todo_progress: std::cell::Cell<(u64, Option<(usize, usize)>)>,
+    todos_expanded: bool,
     /// Live tool timing: start instants while running, final durations after.
     tool_started: HashMap<String, Instant>,
     tool_durations: HashMap<String, Duration>,
@@ -1058,6 +1076,7 @@ impl Panel {
             applet_rows_version: 0,
             transcript_derived: None,
             todo_progress: Default::default(),
+            todos_expanded: false,
             tool_started: HashMap::new(),
             tool_durations: HashMap::new(),
             running_tool_tickers: Default::default(),
@@ -3925,9 +3944,8 @@ impl Panel {
                     },
                 ))
                 .into_any_element(),
-            Item::Todos(payload) => render_todo_card_with_style(
+            Item::Todos(payload) => render_transcript_todo(
                 payload,
-                false,
                 &format!("todo-{index}"),
                 &self.transcript_selection,
                 window,
@@ -4035,9 +4053,8 @@ impl Panel {
                     return div()
                         .ml(px(offset))
                         .opacity(opacity)
-                        .child(render_todo_card_with_style(
+                        .child(render_transcript_todo(
                             &payload,
-                            false,
                             &format!("todo-{index}"),
                             &self.transcript_selection,
                             window,
@@ -4874,7 +4891,11 @@ impl Render for Panel {
             latest_todo.filter(|payload| !payload.todos.is_empty() && publish_tracker.is_none());
         let has_pinned_todo = pinned_todo.is_some() || publish_tracker.is_some();
         // Pinned chrome resizes the transcript viewport when it changes.
-        let tail_header = tail_headers[usize::from(publish_tracker.is_some())];
+        let mut tail_header = tail_headers[usize::from(publish_tracker.is_some())];
+        if pinned_todo.is_some() && self.todos_expanded {
+            // A disclosure changes the viewport, not the transcript's live tail.
+            tail_header = !tail_header;
+        }
         // A separate virtual row keeps activity below text, reasoning, and tools.
         // Only the small Spinner entity ticks, never the transcript itself.
         let row_count = rows.len() + usize::from(self.activity_active());
@@ -5364,27 +5385,7 @@ impl Render for Panel {
                     .child(label)
             }))
             .children(publish_tracker)
-            .children(pinned_todo.map(|payload| {
-                div()
-                    .id("pinned-todo-scroll")
-                    .debug_selector(|| "pinned-todo-card".into())
-                    .flex_none()
-                    .px_3()
-                    .pt_1()
-                    .mb_2()
-                    .max_h(px(
-                        (f32::from(window.viewport_size().height) * 0.3).min(280.)
-                    ))
-                    .overflow_y_scroll()
-                    .child(render_todo_card_with_style(
-                        &payload,
-                        true,
-                        "pinned-todo",
-                        &self.transcript_selection,
-                        window,
-                        cx,
-                    ))
-            }))
+            .children(pinned_todo.map(|payload| self.render_pinned_todo(&payload, window, cx)))
             .child(
                 div()
                     .flex_1()
@@ -6321,18 +6322,8 @@ fn render_todo_gate_row(goal: &jcode_base::todo::TodoGoal) -> impl IntoElement {
         .child(gpui::StyledText::new(text).with_highlights(highlights))
 }
 
-fn intent_understanding_tone(state: jcode_base::todo::IntentUnderstanding) -> TodoTone {
-    use jcode_base::todo::IntentUnderstanding as I;
-    match state {
-        I::Uncertain => TodoTone::Fail,
-        I::Partial => TodoTone::Warn,
-        I::Clear => TodoTone::Ok,
-    }
-}
-
-fn render_todo_card_with_style(
+fn render_transcript_todo(
     payload: &TodoCardPayload,
-    pinned: bool,
     key: &str,
     selection: &Entity<TextSelection>,
     window: &Window,
@@ -6379,7 +6370,8 @@ fn render_todo_card_with_style(
         .flex_col()
         .w_full()
         .gap_0p5()
-        .when(!pinned, |body| body.max_h(px(132.0)).overflow_y_scroll());
+        .max_h(px(132.0))
+        .overflow_y_scroll();
     if payload.todos.is_empty() {
         body = body.child(
             div()
@@ -6430,9 +6422,7 @@ fn render_todo_card_with_style(
                         ),
                 );
             }
-            if !pinned
-                && let Some(goal) = todo_goal_for_group(&payload.goals, group)
-            {
+            if let Some(goal) = todo_goal_for_group(&payload.goals, group) {
                 section = section.child(render_todo_gate_row(goal));
             }
             for (todo_index, todo) in todos.into_iter().enumerate() {
@@ -6455,11 +6445,9 @@ fn render_todo_card_with_style(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(if pinned { 12.0 } else { 12.5 }))
+                                .text_size(px(12.5))
                                 .text_color(if todo.status == "completed" {
                                     Theme::global().TEXT_DIM
-                                } else if pinned {
-                                    Theme::global().TEXT_USER
                                 } else {
                                     Theme::global().TEXT
                                 })
@@ -6475,91 +6463,6 @@ fn render_todo_card_with_style(
             }
             body = body.child(section);
         }
-    }
-
-    if pinned {
-        return div()
-            .debug_selector(|| "pinned-todo-details-paper".into())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .rounded(px(8.0))
-            .bg(Theme::global().prompt_background(0))
-            .px_2()
-            .py_1p5()
-            .child(
-                div()
-                    .debug_selector(|| "pinned-todo-intent-row".into())
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.0))
-                    .when_some(payload.plan.understands_user_intent, |line, state| {
-                        // Mirror the TUI: "Intent clear: <intention>".
-                        line.child(
-                            div()
-                                .debug_selector(|| "pinned-todo-intent-state".into())
-                                .flex_none()
-                                .flex()
-                                .child(
-                                    div()
-                                        .text_color(Theme::global().TEXT_DIM)
-                                        .child("Intent\u{00a0}"),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(todo_tone_color(intent_understanding_tone(
-                                            state,
-                                        )))
-                                        .child(state.as_str()),
-                                )
-                                .child(div().text_color(Theme::global().TEXT_DIM).child(":")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .debug_selector(|| "pinned-todo-intention".into())
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(Theme::global().TEXT_USER)
-                            .when_some(intention, |line, intention| {
-                                line.child(text_selection::plain(
-                                    selection.clone(),
-                                    format!("{key}-intention"),
-                                    intention,
-                                    window,
-                                    cx,
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "pinned-todo-count".into())
-                            .flex_none()
-                            .font_family(Theme::global().FONT_MONO)
-                            .text_size(px(10.5))
-                            .text_color(Theme::global().TEXT_DIM)
-                            .child({
-                                // Cancelled work is not outstanding progress.
-                                let active = payload
-                                    .todos
-                                    .iter()
-                                    .filter(|todo| todo.status != "cancelled")
-                                    .count();
-                                format!("{completed}/{active}")
-                            }),
-                    ),
-            )
-            .children(
-                jcode_desktop_harness::todo_summary::aggregate(&payload.goals)
-                    .as_ref()
-                    .map(render_todo_gate_row),
-            )
-            .child(body)
-            .into_any_element();
     }
 
     div()
@@ -6854,6 +6757,7 @@ mod tests {
                         blocked_by: vec![],
                         confidence: None,
                         completion_confidence: None,
+                        ..Default::default()
                     },
                     TodoCardItem {
                         content: "next".into(),
@@ -6862,6 +6766,7 @@ mod tests {
                         blocked_by: vec![],
                         confidence: None,
                         completion_confidence: None,
+                        ..Default::default()
                     },
                 ],
                 plan: TodoCardPlan::default(),
@@ -6878,6 +6783,7 @@ mod tests {
                     blocked_by: vec![],
                     confidence: None,
                     completion_confidence: None,
+                    ..Default::default()
                 }],
                 plan: TodoCardPlan::default(),
                 goals: Vec::new(),
@@ -6984,6 +6890,7 @@ mod tests {
                         blocked_by: vec![],
                         confidence: None,
                         completion_confidence: None,
+                        ..Default::default()
                     },
                     TodoCardItem {
                         content: "remaining".into(),
@@ -6992,6 +6899,7 @@ mod tests {
                         blocked_by: vec![],
                         confidence: None,
                         completion_confidence: None,
+                        ..Default::default()
                     },
                 ],
                 plan: TodoCardPlan::default(),
@@ -7026,6 +6934,7 @@ mod tests {
                     blocked_by: vec![],
                     confidence: None,
                     completion_confidence: None,
+                    ..Default::default()
                 }],
                 plan: TodoCardPlan::default(),
                 goals: Vec::new(),
@@ -9718,7 +9627,8 @@ Goals:
             labels,
             vec![
                 ("Closed feedback loop", "usable".into(), TodoTone::Warn),
-                ("Delivery", "integrated".into(), TodoTone::Warn),
+                // The SDK maps legacy `integrated` to `undelivered`.
+                ("Delivery", "undelivered".into(), TodoTone::Fail),
             ]
         );
 
@@ -9786,7 +9696,7 @@ Goals:
         );
         let paper = vcx
             .debug_bounds("pinned-todo-details-paper")
-            .expect("pinned todos are always expanded");
+            .expect("the compact card has a frame");
         let intent = vcx
             .debug_bounds("pinned-todo-intent-row")
             .expect("intent row heads the card");
@@ -9913,6 +9823,7 @@ fn demo_items(fixture: Option<&str>) -> Vec<Item> {
                     blocked_by: vec![],
                     confidence: None,
                     completion_confidence: None,
+                    ..Default::default()
                 })
                 .collect(),
                 plan: TodoCardPlan::default(),
@@ -9933,6 +9844,7 @@ fn demo_items(fixture: Option<&str>) -> Vec<Item> {
                         blocked_by: vec![],
                         confidence: None,
                         completion_confidence: None,
+                        ..Default::default()
                     })
                     .collect(),
                 plan: TodoCardPlan::default(),
@@ -10169,6 +10081,7 @@ fn demo_item_fixtures() -> Vec<Item> {
                     blocked_by: vec![],
                     confidence: Some(jcode_base::todo::ConfidenceState::Plausible),
                     completion_confidence: Some(jcode_base::todo::ConfidenceState::Verified),
+                    ..Default::default()
                 },
                 TodoCardItem {
                     content: "Keep the pinned plan compact while the detailed card stays in the transcript".into(),
@@ -10177,6 +10090,7 @@ fn demo_item_fixtures() -> Vec<Item> {
                     blocked_by: vec![],
                     confidence: Some(jcode_base::todo::ConfidenceState::Validated),
                     completion_confidence: None,
+                    ..Default::default()
                 },
                 TodoCardItem {
                     content: "Inspect the real offline screenshot".into(),
@@ -10185,6 +10099,7 @@ fn demo_item_fixtures() -> Vec<Item> {
                     blocked_by: vec![],
                     confidence: Some(jcode_base::todo::ConfidenceState::Speculative),
                     completion_confidence: None,
+                    ..Default::default()
                 },
                 TodoCardItem {
                     content: "Retired task".into(),
@@ -10193,9 +10108,11 @@ fn demo_item_fixtures() -> Vec<Item> {
                     blocked_by: vec![],
                     confidence: None,
                     completion_confidence: None,
+                    ..Default::default()
                 },
             ],
             plan: TodoCardPlan {
+                title: None,
                 user_intention: Some("See current work without losing transcript space".into()),
                 understands_user_intent: Some(jcode_base::todo::IntentUnderstanding::Clear),
             },

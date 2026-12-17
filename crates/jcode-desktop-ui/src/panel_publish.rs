@@ -52,6 +52,7 @@ impl Panel {
                         blocked_by: vec![],
                         confidence: None,
                         completion_confidence: None,
+                        ..Default::default()
                     })
                     .collect(),
                 plan: TodoCardPlan::default(),

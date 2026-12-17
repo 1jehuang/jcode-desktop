@@ -12,31 +12,35 @@ def verify(output, env):
         return path
 
     def click():
-        subprocess.run(["xdotool", "mousemove", "600", "58", "click", "1"],
+        # Use the disclosure, not the selectable text in the intent line.
+        subprocess.run(["xdotool", "mousemove", "1262", "87", "click", "1"],
                        env=env, check=True)
         time.sleep(2)
 
-    time.sleep(2)  # Let the task-label type-in animation settle.
     collapsed = capture("-collapsed")
     click()
     expanded = capture("-expanded")
-    # Compare the exact header paper, badge, typography and progress indicators.
-    # Exclude only the disclosure chevron, which should change direction.
-    header = (245, 40, 1400, 75)
+    # The default 1440x1000 fixture centers the 1120px paper. Its intent and
+    # progress stay in place. Only the disclosure changes direction.
+    header = (160, 46, 1250, 98)
+    chevron = (1250, 78, 1274, 98)
+    body = (170, 100, 1260, 152)
     with Image.open(collapsed) as before, Image.open(expanded) as after:
         assert ImageChops.difference(before.crop(header), after.crop(header)).getbbox() is None, \
             "expansion changed the compact todo header"
-        assert ImageChops.difference(before.crop((274, 78, 1400, 180)),
-                                     after.crop((274, 78, 1400, 180))).getbbox(), \
+        assert ImageChops.difference(before.crop(chevron), after.crop(chevron)).getbbox(), \
+            "the disclosure did not change direction"
+        assert ImageChops.difference(before.crop(body), after.crop(body)).getbbox(), \
             "expansion did not reveal task details"
-        # The details use the exact same paper color as the compact task pill.
-        assert before.getpixel((1300, 50)) == after.getpixel((1300, 90)), \
+        assert before.getpixel((1180, 65)) == after.getpixel((1180, 180)), \
             "expanded details do not match the compact paper background"
     text = subprocess.check_output(["tesseract", str(expanded), "stdout"],
                                    env=env, stderr=subprocess.DEVNULL).decode()
     assert "Keep the pinned plan compact" in text, text
+    assert "Inspect the real offline screenshot" in text, text
     click()
     restored = capture("-recollapsed")
     with Image.open(collapsed) as before, Image.open(restored) as after:
-        assert ImageChops.difference(before.crop(header), after.crop(header)).getbbox() is None
+        card = (160, 46, 1280, 154)
+        assert ImageChops.difference(before.crop(card), after.crop(card)).getbbox() is None
     print("Pinned todo: stable header, matching expanded paper, and native toggle verified")

@@ -4297,6 +4297,7 @@ dependencies = [
  "jcode-desktop-updater",
  "jcode-desktop-voice",
  "jcode-fuzzy",
+ "jcode-gpui-components",
  "jcode-provider-core",
  "jcode-render-core",
  "jcode-sdk",
@@ -4386,6 +4387,13 @@ name = "jcode-gateway-types"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "jcode-gpui-components"
+version = "0.1.0"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]
@@ -4565,6 +4573,7 @@ dependencies = [
  "jcode-env",
  "jcode-message-types",
  "jcode-schema-dialect",
+ "jcode-tool-types",
  "serde",
  "serde_json",
 ]
@@ -4606,6 +4615,7 @@ dependencies = [
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
+ "jcode-tool-types",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
