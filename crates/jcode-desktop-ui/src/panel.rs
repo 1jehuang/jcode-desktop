@@ -203,6 +203,17 @@ impl Transcript {
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
+
+    /// Replayed accounting belongs to the preceding turn, not new output.
+    fn last_non_stats(&self) -> Option<&Item> {
+        self.iter()
+            .rfind(|item| !matches!(item, Item::ResponseStats(_)))
+    }
+
+    fn last_non_stats_mut(&mut self) -> Option<&mut Item> {
+        self.iter_mut()
+            .rfind(|item| !matches!(item, Item::ResponseStats(_)))
+    }
 }
 
 impl std::ops::Deref for Transcript {
@@ -3025,7 +3036,7 @@ impl Panel {
             ApiEvent::SessionStatus { status, .. } => {
                 if let Some(notice) = stop_reason::StopNotice::from_status(status) {
                     // New runtimes send a richer event before their legacy status.
-                    if !matches!(self.items.last(), Some(Item::Stopped(notice)) if !notice.provisional)
+                    if !matches!(self.items.last_non_stats(), Some(Item::Stopped(notice)) if !notice.provisional)
                     {
                         self.record_stop(notice);
                     }
@@ -3137,7 +3148,7 @@ impl Panel {
             }
             ApiEvent::Error { message, .. } => {
                 self.finish_response();
-                if !matches!(self.items.last(), Some(Item::Stopped(notice)) if notice.detail == *message)
+                if !matches!(self.items.last_non_stats(), Some(Item::Stopped(notice)) if notice.detail == *message)
                 {
                     self.items.push(Item::Error(message.clone()));
                 }
@@ -3302,9 +3313,11 @@ impl Panel {
     /// working across live updates without duplicating state in `Workspace`.
     pub(crate) fn minimap_state(&self) -> MinimapSessionState {
         let status = self.lowercase_status();
+        let last = self.items.last_non_stats();
         if status.contains("error")
             || status.contains("crash")
-            || matches!(self.items.last(), Some(Item::Error(_)))
+            || matches!(last, Some(Item::Error(_)))
+            || matches!(last, Some(Item::Stopped(notice)) if notice.shows_error())
         {
             MinimapSessionState::Error
         } else if !self.streaming_text.is_empty() || !self.streaming_reasoning.is_empty() {

@@ -135,6 +135,12 @@ pub enum Update {
     MessageSubmitted {
         session_id: String,
     },
+    /// Annotate the preceding terminal error, not a second failed command.
+    RetryExhausted {
+        session_id: String,
+        attempts: u32,
+        message: String,
+    },
     CommandFailed {
         session_id: String,
         reason: String,
@@ -2651,18 +2657,18 @@ fn session_worker_with_connector(
                 update_turn_activity(&event, &mut turn_active);
                 _detach.set_processing(turn_active);
                 let retry_decision = turn_retry.observe(&event, std::time::Instant::now());
-                let retry_failure = match &event {
-                    ApiEvent::Error { message, .. }
-                        if matches!(
-                            retry_decision,
-                            jcode_sdk::RetryDecision::GaveUp {
-                                exhausted: true,
-                                ..
-                            }
-                        ) =>
-                    {
-                        Some(message.clone())
-                    }
+                let exhausted = match (&retry_decision, &event) {
+                    (
+                        jcode_sdk::RetryDecision::GaveUp {
+                            attempts,
+                            exhausted: true,
+                        },
+                        ApiEvent::Error { message, .. },
+                    ) if *attempts > 0 => Some(Update::RetryExhausted {
+                        session_id: session_id.clone(),
+                        attempts: *attempts,
+                        message: message.clone(),
+                    }),
                     _ => None,
                 };
                 let closes_turn =
@@ -2673,30 +2679,17 @@ fn session_worker_with_connector(
                 });
                 // The panel clears its phase when a turn ends, so announce
                 // the pending retry after forwarding the closing event.
-                match retry_decision {
-                    jcode_sdk::RetryDecision::GaveUp {
-                        attempts,
-                        exhausted: true,
-                    } if attempts > 0 => {
-                        send_retry_phase(&updates, &session_id, String::new());
-                        let _ = updates.send(Update::CommandFailed {
-                            session_id: session_id.clone(),
-                            reason: format!("Automatic recovery paused after {attempts} retries. Check the connection or provider account, choose another model if needed, then send a message to continue. Last failure: {}", retry_failure.as_deref().unwrap_or("unknown provider failure")),
-                        });
+                if exhausted.is_some() || retry_decision == jcode_sdk::RetryDecision::Cancelled {
+                    send_retry_phase(&updates, &session_id, String::new());
+                    if let Some(update) = exhausted {
+                        let _ = updates.send(update);
                     }
-                    jcode_sdk::RetryDecision::Cancelled => {
-                        send_retry_phase(&updates, &session_id, String::new());
-                    }
-                    _ if closes_turn => {
-                        if turn_retry.pending().is_some() {
-                            let phase =
-                                retry_countdown_phase(&turn_retry, std::time::Instant::now())
-                                    .expect("pending retry has a countdown");
-                            retry_countdown = Some(phase.clone());
-                            send_retry_phase(&updates, &session_id, phase);
-                        }
-                    }
-                    _ => {}
+                } else if closes_turn
+                    && let Some(phase) =
+                        retry_countdown_phase(&turn_retry, std::time::Instant::now())
+                {
+                    retry_countdown = Some(phase.clone());
+                    send_retry_phase(&updates, &session_id, phase);
                 }
             } else if client.is_closed() {
                 if let Some(error) = client.disconnect_reason()

@@ -86,12 +86,25 @@ fn temporary_access_check_offers_resume_not_a_login_or_model_switch(cx: &mut gpu
     panel.update(vcx, |panel, cx| {
         panel.items.push(Item::User("Original request".into()));
         failed_turn(panel, message, cx);
-        panel.status = "idle".into();
+        panel.retry_exhausted(3, message, cx);
+        assert!(
+            matches!(&panel.items[..], [Item::User(_), Item::Stopped(notice)]
+            if notice.title() == "Automatic recovery paused after 3 retries")
+        );
+        assert_eq!(panel.minimap_state(), MinimapSessionState::Error);
     });
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("recovery-login").is_none());
     assert!(vcx.debug_bounds("recovery-choose-model").is_none());
     assert!(commands.try_recv().is_err());
+    let copy = vcx.debug_bounds("recovery-copy").unwrap();
+    vcx.simulate_click(copy.center(), gpui::Modifiers::default());
+    vcx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(message)
+        );
+    });
     let resume = vcx.debug_bounds("recovery-resume").unwrap();
     vcx.simulate_click(resume.center(), gpui::Modifiers::default());
     vcx.run_until_parked();
@@ -99,6 +112,37 @@ fn temporary_access_check_offers_resume_not_a_login_or_model_switch(cx: &mut gpu
         matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if !content.contains("Original request"))
     );
     assert!(commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn retry_exhaustion_only_annotates_the_current_matching_error(cx: &mut gpui::TestAppContext) {
+    let panel = cx.new(|cx| {
+        Panel::new(
+            "legacy".into(),
+            None,
+            None,
+            crate::harness::spawn_inert(),
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        let message = "request timed out";
+        panel.apply(&error(message), cx);
+        panel.retry_exhausted(3, "different failure", cx);
+        assert!(matches!(&panel.items[..], [Item::Error(original)] if original == message));
+        panel.retry_exhausted(1, message, cx);
+        panel.items.push(Item::ResponseStats(response_stats::fixture()));
+        panel.apply(&error(message), cx);
+        panel.retry_exhausted(1, message, cx);
+        assert!(matches!(&panel.items[..], [Item::Stopped(notice), Item::ResponseStats(_)]
+            if notice.title() == "Automatic recovery paused after 1 retry" && notice.detail == message));
+        assert!(panel.can_resume_error(0, message));
+        panel.items.push(Item::User("New task".into()));
+        let before = panel.items.clone();
+        panel.retry_exhausted(3, message, cx);
+        assert_eq!(panel.items, before);
+        assert!(!panel.can_resume_error(0, message));
+    });
 }
 
 #[gpui::test]

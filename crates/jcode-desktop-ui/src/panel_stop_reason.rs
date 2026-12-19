@@ -146,6 +146,35 @@ impl Panel {
         }
     }
 
+    /// The terminal Error has already settled this turn. Explain the retry
+    /// limit on that same row, without changing what Copy and Resume receive.
+    pub(crate) fn retry_exhausted(&mut self, attempts: u32, message: &str, cx: &mut Context<Self>) {
+        let Some(last) = self.items.last_non_stats_mut() else {
+            return;
+        };
+        // Older bridges can send just Error, without a structured TurnStopped.
+        if matches!(last, Item::Error(error) if error == message) {
+            *last = Item::Stopped(StopNotice::from_event(
+                &TurnStopReason::Failure,
+                message,
+                None,
+            ));
+        }
+        if let Item::Stopped(notice) = last
+            && notice.shows_error()
+            && !notice.provisional
+            && notice.detail == message
+        {
+            notice.title = if attempts == 1 {
+                "Automatic recovery paused after 1 retry".into()
+            } else {
+                format!("Automatic recovery paused after {attempts} retries")
+            };
+            self.transcript_measurements.dirty = true;
+            cx.notify();
+        }
+    }
+
     pub(super) fn record_stop(&mut self, notice: StopNotice) {
         if !notice.provisional {
             // Confirmed rejection/cancellation settles unacknowledged prompts.
@@ -159,13 +188,7 @@ impl Panel {
         // output. Do not append another accounting footer for that replay.
         let replayed_stop = self.streaming_text.trim().is_empty()
             && self.streaming_reasoning.trim().is_empty()
-            && matches!(
-                self.items
-                    .iter()
-                    .rev()
-                    .find(|item| !matches!(item, Item::ResponseStats(_))),
-                Some(Item::Stopped(_))
-            );
+            && matches!(self.items.last_non_stats(), Some(Item::Stopped(_)));
         if replayed_stop {
             self.response_stats.finish();
         }
@@ -188,12 +211,7 @@ impl Panel {
         // Accounting can be appended by finish_response or replayed during
         // reconnect. It is not new response output, so look past it, but never
         // cross a user message or any actual assistant/tool output.
-        let previous = self
-            .items
-            .iter_mut()
-            .rev()
-            .find(|item| !matches!(item, Item::ResponseStats(_)));
-        if let Some(Item::Stopped(previous)) = previous {
+        if let Some(Item::Stopped(previous)) = self.items.last_non_stats_mut() {
             // A confirmed reason replaces our optimistic local cancellation or
             // unknown transport outcome. Replayed statuses never erase details.
             if previous.provisional || !notice.provisional {

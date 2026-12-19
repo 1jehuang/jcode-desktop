@@ -2557,6 +2557,21 @@ impl Workspace {
                     }
                 }
             }
+            Update::RetryExhausted {
+                session_id,
+                attempts,
+                message,
+            } => {
+                if let Some(slot) = self
+                    .slots
+                    .iter()
+                    .find(|slot| slot.panel.read(cx).session_id == session_id)
+                {
+                    slot.panel.update(cx, |panel, cx| {
+                        panel.retry_exhausted(attempts, &message, cx);
+                    });
+                }
+            }
             Update::CommandFailed { session_id, reason } => {
                 if session_id == Panel::STARTUP_SESSION_ID {
                     self.remotes.startup_failed = true;

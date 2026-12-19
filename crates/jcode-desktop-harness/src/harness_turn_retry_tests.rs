@@ -132,21 +132,30 @@ fn transient_turn_failure_is_continued_automatically_until_the_budget_runs_out()
         wait_accepted(&updates);
     }
 
-    // Budget exhausted: the error stays for the user and nothing is resent.
-    fail_turn(&server, "stream error: connection reset by peer");
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "retry exhaustion was not explained"
-        );
-        if let Ok(Update::CommandFailed { reason, .. }) = updates.try_recv() {
-            assert!(reason.contains("paused after 2 retries"), "{reason}");
-            assert!(reason.contains("send a message to continue"), "{reason}");
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // Budget exhausted: the last failure is not also a failed user command.
+    let failure =
+        "OpenAI API error 403 Forbidden: Unable to verify model access right now. Please retry.";
+    fail_turn(&server, failure);
+    wait_update(
+        &updates,
+        |update| matches!(update, Update::Event { event: ApiEvent::Error { message, .. }, .. } if message == failure),
+    );
+    wait_update(&updates, |update| {
+        retry_phase(update).is_some_and(|phase| phase.is_empty())
+    });
+    wait_update(&updates, |update| {
+        matches!(update, Update::RetryExhausted { session_id, attempts: 2, message }
+            if session_id == &remote::namespace("desktop", "same-id") && message == failure)
+    });
+    wait_update(&updates, |update| {
+        matches!(
+            update,
+            Update::Event {
+                event: ApiEvent::TurnDone { .. },
+                ..
+            }
+        )
+    });
     std::thread::sleep(Duration::from_millis(150));
     assert!(server.requests.try_recv().is_err());
 
