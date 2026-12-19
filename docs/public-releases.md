@@ -105,6 +105,19 @@ posts. If a post succeeds but receipt persistence fails, reconcile the receipt
 manually before rerunning. Verification progress identifies the failing stage
 without logging webhook credentials or transport exception text.
 
+New stable messages include the reviewed `desktop` comparisons for the exact
+`vX.Y.Z` in `https://jcode.sh/release-visuals/discord.json`, alongside any
+existing attachments. Betas never use this index. If review is still pending
+or the site is unavailable, the normal verified announcement proceeds.
+
+After website review, `discord-gallery.yml` checks the live stable release every
+six hours. For an immediate check, dispatch **Refresh stable Desktop Discord
+comparisons** on `main` with `tag=desktop-vX.Y.Z`. This read-only GitHub workflow
+cannot post a new message. It requires a new `jcode-discord-gallery` receipt
+on the source release and the original message from the same webhook. Only a
+changed gallery triggers full public download verification and an embed-only
+edit. Text and files stay untouched. Do not backfill receipts on old releases.
+
 ## Local validation
 
 ```sh

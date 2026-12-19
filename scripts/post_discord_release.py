@@ -24,8 +24,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from discord_gallery import release_embeds
+import discord_gallery_message as gallery
+
 SOURCE_REPOSITORY = "1jehuang/jcode-desktop"
 PUBLIC_REPOSITORY = "1jehuang/jcode-desktop-releases"
+STABLE_TAG = re.compile(r"desktop-v[0-9]+\.[0-9]+\.[0-9]+")
 WEBSITE = "https://jcode.sh/desktop"
 DISCORD_LIMIT = 2000
 MARKER_PREFIX = "jcode-desktop-discord-announced"
@@ -247,14 +252,14 @@ def build_multipart(payload, attachments):
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
-def post_to_discord(*, webhook_url, content, attachments=None):
+def post_to_discord(*, webhook_url, content, attachments=None, embeds=None):
     try:
-        parts = urllib.parse.urlsplit(webhook_url)
-        if parts.scheme != "https" or parts.hostname not in {"discord.com", "discordapp.com"} or not parts.path.startswith("/api/webhooks/"):
-            raise ValueError("Invalid webhook")
+        parts, _ = gallery.validated_webhook(webhook_url)
         query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k != "wait"] + [("wait", "true")]
         url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query), ""))
         payload = {"content": content, "allowed_mentions": {"parse": []}}
+        if embeds:
+            payload["embeds"] = embeds
         if attachments:
             data, content_type = build_multipart(payload, attachments)
             request = urllib.request.Request(url, method="POST", data=data, headers={
@@ -272,13 +277,16 @@ def post_to_discord(*, webhook_url, content, attachments=None):
         raise RuntimeError("Discord webhook failed (details suppressed)") from None
 
 
-def mark_release_announced(*, repository, release, tag, token):
+def mark_release_announced(*, repository, release, tag, token, message_id=None, content=None):
     validate_release(release, repository, tag)
     body = release.get("body") or ""
     if already_announced(body, tag):
         return
+    body += f"\n\n{announcement_marker(tag)}\n"
+    if STABLE_TAG.fullmatch(tag) and message_id and content and gallery.RECEIPT not in body:
+        body += gallery.receipt("desktop", tag, message_id, content)
     request_json(f"https://api.github.com/repos/{repository}/releases/{release['id']}", token=token,
-                 method="PATCH", payload={"body": body + f"\n\n{announcement_marker(tag)}\n"})
+                 method="PATCH", payload={"body": body})
 
 
 def announce_release(*, repository, tag, token, webhook_url):
@@ -291,6 +299,8 @@ def announce_release(*, repository, tag, token, webhook_url):
     if already_announced(source.get("body") or "", tag):
         print("Desktop Discord announcement already recorded; skipping")
         return None
+    if gallery.RECEIPT in (source.get("body") or ""):
+        raise ValueError("Orphaned Discord gallery receipt. Reconcile manually")
     public = verify_publication(tag)
     if public is None:
         return None
@@ -301,13 +311,15 @@ def announce_release(*, repository, tag, token, webhook_url):
     attachments = release_attachments(tag)
     if attachments:
         print(f"Attaching {len(attachments)} before/after image(s)", flush=True)
-    message = post_to_discord(webhook_url=webhook_url, content=format_message(
-        tag=tag, body=source.get("body") or "", url=public["html_url"], notes=notes), attachments=attachments)
+    content = format_message(tag=tag, body=source.get("body") or "", url=public["html_url"], notes=notes)
+    embeds = release_embeds("desktop", tag.removeprefix("desktop-")) if STABLE_TAG.fullmatch(tag) else []
+    message = post_to_discord(webhook_url=webhook_url, content=content, attachments=attachments, embeds=embeds)
     try:
         latest = fetch_release(repository=repository, tag=tag, token=token)
         if latest["id"] != source["id"]:
             raise ValueError("Source release replaced")
-        mark_release_announced(repository=repository, release=latest, tag=tag, token=token)
+        mark_release_announced(repository=repository, release=latest, tag=tag, token=token,
+                               message_id=str(message["id"]), content=content)
     except Exception:
         print("::warning::Discord post succeeded but dedupe marker failed. Do not rerun until the source marker is reconciled manually.", file=sys.stderr)
     return str(message["id"])
