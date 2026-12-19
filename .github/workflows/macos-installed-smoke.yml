@@ -160,6 +160,36 @@ jobs:
             lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
             echo "Menu bar pid=$helper retained its lock after GUI quit"
           fi
+      - name: Check the legacy menu quit and Finder reopen workaround
+        if: inputs.expected_update_build == '' && inputs.verify_menubar && !inputs.probe_bundle_quit
+        run: |
+          set -euo pipefail
+          marker="$HOME/.jcode/menubar.pid"
+          helper=$(cat "$marker")
+          lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
+          # Equivalent to Quit jcode menu bar. Never terminate a daemon or
+          # trust the marker alone, even on a disposable runner.
+          swift - "$helper" "$APP" <<'SWIFT'
+          import AppKit
+          let expected = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
+          guard let pid = pid_t(CommandLine.arguments[1]),
+                let app = NSRunningApplication(processIdentifier: pid),
+                app.activationPolicy == .accessory,
+                let path = app.executableURL?.resolvingSymlinksInPath().path,
+                path.hasPrefix(expected.path + "/Contents/"), path.hasSuffix("/MacOS/jcode"),
+                app.terminate() else { exit(1) }
+          print("Requested menu bar quit for pid=\(pid)")
+          SWIFT
+          for _ in {1..15}; do kill -0 "$helper" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$helper" 2>/dev/null; then exit 1; fi
+          open "$APP"
+          sleep 12
+          pid=$(pgrep -x jcode-desktop)
+          replacement=$(cat "$marker")
+          test "$replacement" != "$helper"
+          lsof -a -p "$replacement" "$HOME/.jcode/menubar.lock"
+          echo "After quitting the counter, Finder opened GUI pid=$pid with new menu bar pid=$replacement"
+          "$RUNNER_TEMP/quit-desktop" "$pid" "$APP"
       - name: Require Finder reopen and normal quit with a surviving menu bar
         if: inputs.expected_update_build == '' && inputs.verify_menubar && inputs.probe_bundle_quit
         run: |
