@@ -1,5 +1,20 @@
 ## What's new
 
+### Jcode Desktop 0.8.2
+
+#### Fixes
+
+- Recent chats return to the sidebar after a restart or update, even while the local server is starting. When history is missing, Desktop restores up to 30 chats, with pinned chats first.
+- If Desktop reconnects a conversation after the server loses track of it, the visible transcript keeps its title instead of showing a session ID.
+- On macOS, reopening Desktop brings back a missing menu bar session counter even if the local server is still running. Your menu bar preference is respected.
+- A temporary failure to verify model access no longer switches you to a different model. If retries run out, use Resume to continue on the same model.
+
+#### Improvements
+
+- The pinned task list shows your goal and progress in a compact view. You can select and copy the goal text.
+
+## Previous releases
+
 ### Jcode Desktop 0.8.1
 
 #### Highlights
@@ -17,8 +32,6 @@
 - Restored FreeBSD builds by enabling the process check used to stop background helpers safely.
 - Desktop checks every window before restarting and recovers when the local daemon fails to start.
 - Opening more windows no longer accumulates duplicate keyboard shortcuts.
-
-## Previous releases
 
 ### Jcode Desktop 0.7.4
 
