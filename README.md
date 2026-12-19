@@ -4,6 +4,7 @@ A native desktop client for [Jcode](https://github.com/1jehuang/jcode), with AI 
 
 **[Download](https://jcode.sh/desktop)**
 
+- [Compare Desktop releases](https://jcode.sh/releases#visual-desktop) using the same examples in published Linux builds.
 - [User and developer guide](docs/desktop-guide.md)
 - [Product vision](PRODUCT.md)
 
