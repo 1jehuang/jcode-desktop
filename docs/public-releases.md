@@ -67,6 +67,13 @@ bytes. Sparkle verifies the Ed25519 signature against the application's embedded
 public key before installing an update. Developer ID and notarization remain
 required independently of public hosting.
 
+## Illustrating a stable release
+
+After public acceptance, use the [offline release comparison workflow](release-visuals.md)
+for visible changes. Start from the public, versioned Linux package and GitHub
+distribution digest, not a staged asset or source tag. Comparison files belong
+to the website review, never to the package allowlist or release manifest.
+
 ## Existing installations
 
 Apps built before the hosting migration have the private GitHub feed URL embedded

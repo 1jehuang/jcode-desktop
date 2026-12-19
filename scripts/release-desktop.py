@@ -281,6 +281,11 @@ def main(argv=None):
                 dispatched=dispatched, record=record)
     verify_website(tag)
     print(f"{tag}: builds, public downloads, macOS acceptance, and announcement all succeeded.")
+    if "-beta." not in tag:
+        # Only now can a real comparison use this distribution. Never run a GUI,
+        # fetch assets or automatically publish pictures in a release job.
+        print(f"UI changes? Compare public packages in changelog/visuals/v{args.version}/. "
+              "See docs/release-visuals.md for the offline capture and review steps.")
     return 0
 
 

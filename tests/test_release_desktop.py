@@ -151,8 +151,11 @@ class OrchestratorTests(unittest.TestCase):
                 patch.object(release.policy, "validate_runtime_pins"), \
                 patch.object(release, "verify_website"), \
                 patch.object(release, "dispatch_journal", return_value=nullcontext((set(), Mock()))), \
-                patch.object(release, "monitor") as monitor:
+                patch.object(release, "monitor") as monitor, \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(release.main(["0.3.0", "--apply"]), 0)
+        self.assertIn("changelog/visuals/v0.3.0/", output.getvalue())
+        self.assertIn("docs/release-visuals.md", output.getvalue())
         gh.api.assert_not_called()
         gh.active_runs.assert_not_called()
         self.assertEqual(monitor.call_args.args[1:3], (TAG, SHA))

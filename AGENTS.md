@@ -33,6 +33,17 @@
 - Buttons are always pills: primary actions get a filled accent pill, secondary actions a subtle filled or outlined pill. Small inline actions (Skip, Copy link) are compact pills, not bare text.
 - Lists of simple items (logins, choices, settings rows) render as pill rows on a subtle fill, not as stacked rectangular cards. Reserve larger rounded containers (`rounded_xl` or more) for genuinely multi-line content such as dialogs, panels, and previews, and avoid nesting boxes inside boxes.
 
+## Visual release notes
+
+- For a visible Desktop change, identify the `scripts/screenshot.py` offline
+  fixture and write a concrete `CHANGELOG.md` bullet. Keep a release text-only
+  when two comparable native states cannot show the change.
+- After a **public stable** release, follow [Desktop release visuals](docs/release-visuals.md).
+  Pin the verified distribution and add `changelog/visuals/vX.Y.Z/<slug>.json`.
+  Run `python3 scripts/release_visuals/render.py --validate`, render and `--check`
+  both public packages, then review both images before the separate website import.
+  Never substitute a build checkout, draft, live session, or a redrawn UI.
+
 ## Testing
 
 - For visual inspection, run `python3 scripts/screenshot.py target/ui-review.png`.
