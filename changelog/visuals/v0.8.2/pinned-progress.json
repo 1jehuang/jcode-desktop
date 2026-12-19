@@ -1,0 +1,14 @@
+{
+  "before": "v0.8.1",
+  "after": "v0.8.2",
+  "published_at": "2026-12-19T03:11:32Z",
+  "note": "The pinned task list shows your goal and progress in a compact view.",
+  "title": "See the goal without losing the conversation",
+  "caption": "The pinned plan now shows the goal, progress and current task in three lines. More of the conversation fits underneath.",
+  "alt_before": "A tall pinned task list with several sections fills the space above the first message.",
+  "alt_after": "A compact goal, one-of-three progress bar and current task leave room for the first message and its code sample.",
+  "fixture": "pinned",
+  "size": [680, 720],
+  "crop": [0, 38, 680, 244],
+  "focus": [12, 4, 656, 84]
+}

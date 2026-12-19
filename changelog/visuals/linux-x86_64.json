@@ -1,0 +1,27 @@
+{
+  "v0.6.3": {
+    "published_at": "2026-10-17T03:39:51Z",
+    "archive_sha256": "e9fe3c32ec7dcf6c35c0fb58b022cbe301ee839abf9a452033784eef13c89976",
+    "sha256": "21c13baf55eecc2aa1a62ab7f83c6b6384fd2caad611014edebaea0c74ab7d54"
+  },
+  "v0.6.5": {
+    "published_at": "2026-10-17T07:10:22Z",
+    "archive_sha256": "ac5fb0b08828792fc717abec35329b6e398894553dd5a6dfb5538b29c392f548",
+    "sha256": "ca45404b9b07a44f08daab1cc296a04450d8e3a559a93c26f04b32b8a80d61c0"
+  },
+  "v0.7.4": {
+    "published_at": "2026-12-05T01:27:02Z",
+    "archive_sha256": "8a5d15a72ff1502defc970776c9ff46a4bab5c4d4341a0e97924d37a79612c7c",
+    "sha256": "b8be9a7bd287142ccdcf5b4f222a52b0beb76a4fb99a29dd47d0d1a662b02b8d"
+  },
+  "v0.8.1": {
+    "published_at": "2026-12-15T08:02:18Z",
+    "archive_sha256": "57c49ef2bc2e9f3b3a9cbb83ba6e1cf85546d2fcc0241e1e003b1671a78a5423",
+    "sha256": "fe7b69ac976452f3631a51588300acd4b2f7c78d84a23cb22890dc7deeaac95f"
+  },
+  "v0.8.2": {
+    "published_at": "2026-12-19T03:11:32Z",
+    "archive_sha256": "562dcc0c48bb5425a60bfcce79204a3e2a4cd91576ec5c28d62320407f540fe5",
+    "sha256": "f9bda6a219e109adb805eb61da30c4e95ccfea58480d3e2c1748c367b3f248c3"
+  }
+}

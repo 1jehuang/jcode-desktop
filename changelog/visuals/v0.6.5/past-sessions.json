@@ -1,0 +1,13 @@
+{
+  "before": "v0.6.3",
+  "after": "v0.6.5",
+  "published_at": "2026-10-17T07:10:22Z",
+  "entry": "The sidebar lists every past session again instead of hiding older ones behind Show past sessions.",
+  "title": "Past chats stay in the sidebar",
+  "caption": "Open a project and its older chats are already listed below the live session. Their dimmer titles distinguish them from work in progress.",
+  "alt_before": "The sidebar has a Show past sessions control above the single live chat, Review markdown.",
+  "alt_after": "The same project lists Review markdown under Live and older chats under Past without a separate control.",
+  "fixture": "history",
+  "size": [1440, 1000],
+  "crop": [0, 116, 224, 199]
+}

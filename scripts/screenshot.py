@@ -61,6 +61,8 @@ def main():
                         help="verify pinned todo header styling survives expansion and collapse")
     parser.add_argument("--queue-interact", action="store_true",
                         help="verify Ctrl+Enter queues prompts on the private display")
+    parser.add_argument("--queue-preview", action="store_true",
+                        help="queue three follow-ups during streaming and leave a fourth in the composer")
     parser.add_argument("--pending-interact", action="store_true",
                         help="verify Enter, retry and local fallback for an offline pending startup")
     parser.add_argument("--cloud-startup", choices=("connecting", "failed"),
@@ -85,6 +87,8 @@ def main():
                         help="measure fresh composer pixels and verify native typing and submission")
     parser.add_argument("--html-interact", action="store_true",
                         help="exercise native input and controls on the HTML fixture")
+    parser.add_argument("--wait-for-html", action="store_true",
+                        help="wait for the built-in font sampler to paint in WebKit before capturing")
     parser.add_argument("--image-pane-interact", action="store_true",
                         help="verify session image pane, inline toggle, lightbox and draft preservation")
     parser.add_argument("--image-interact", action="store_true",
@@ -103,6 +107,8 @@ def main():
                         help="verify hover-only close and native safe left-drag dismissal across workspaces")
     parser.add_argument("--history-interact", action="store_true",
                         help="verify native history clicks open and focus the intended composer")
+    parser.add_argument("--history", action="store_true",
+                        help="show the synthetic sidebar history without navigating to another session")
     parser.add_argument("--fps-header-interact", action="store_true",
                         help="verify the integrated FPS header while navigating four native workspaces")
     parser.add_argument("--map-motion-interact", action="store_true",
@@ -140,6 +146,8 @@ def main():
     parser.add_argument("--demo", default="tour", choices=("navigate", "overview", "map", "typing", "spawn", "tour"),
                         help="native input script driven while --record captures")
     parser.add_argument("--size", default="1440x1000")
+    parser.add_argument("--settle-seconds", type=int, default=0, choices=range(16), metavar="N",
+                        help="allow up to 15 extra seconds for embedded previews to paint")
     parser.add_argument("--scroll-up", type=int, default=0, metavar="STEPS",
                         help="scroll the transcript upward on the private display before capture")
     parser.add_argument("--learn-stage", type=int, choices=(1, 2, 3),
@@ -227,12 +235,12 @@ def main():
             parser.error("pending-interact requires --transcript empty and the default single-panel fixture without overlays")
         if not shutil.which("xdotool") or not shutil.which("tesseract"):
             parser.error("pending-interact requires xdotool and tesseract")
-    if args.queue_interact:
+    if args.queue_interact or args.queue_preview:
         others = any(value for key, value in vars(args).items()
                      if key.endswith("_interact") and key != "queue_interact")
-        if others or args.transcript != "streaming" or args.panels != 1:
-            parser.error("queue-interact requires --transcript streaming, one panel, and no other interactions")
-        if not shutil.which("xdotool") or not shutil.which("tesseract"):
+        if others or args.transcript != "streaming" or args.panels != 1 or (args.queue_interact and args.queue_preview):
+            parser.error("queue modes require --transcript streaming, one panel, and no other interactions")
+        if args.queue_interact and (not shutil.which("xdotool") or not shutil.which("tesseract")):
             parser.error("queue-interact requires xdotool and tesseract")
     if args.rename_interact:
         others = any(value for key, value in vars(args).items()
@@ -433,6 +441,8 @@ def main():
         parser.error("html-interact requires the html transcript, default size/theme, and one panel")
     if args.html_interact and not shutil.which("xdotool"):
         parser.error("html-interact requires xdotool")
+    if args.wait_for_html and (args.transcript != "html" or not shutil.which("tesseract")):
+        parser.error("wait-for-html requires --transcript html and tesseract")
     if args.focus_panel is not None and not 0 <= args.focus_panel < args.panels:
         parser.error("focus-panel must identify one of the displayed panels")
     if args.focus_panel is not None and not shutil.which("xdotool"):
@@ -482,7 +492,7 @@ def main():
         config = root / "desktop.toml"
         config.write_text(f'[appearance]\nlayout_mode = "{args.layout_mode}"\ntheme = "{args.theme}"\n'
                           + (f"ai_font = {json.dumps(args.ai_font)}\n" if args.ai_font else "")
-                          + ("[workspace]\nsidebar = true\n" if args.history_interact else ""))
+                          + ("[workspace]\nsidebar = true\n" if args.history or args.history_interact else ""))
         if args.notification:
             env["JCODE_DESKTOP_SCREENSHOT_NOTIFICATION"] = "1"
         env["JCODE_DESKTOP_CONFIG"] = str(config)
@@ -516,7 +526,7 @@ def main():
         env["JCODE_DESKTOP_SCREENSHOT_PANELS"] = str(args.panels)
         if args.model_interact:
             env["JCODE_DESKTOP_SCREENSHOT_MODELS"] = "1"
-        if args.history_interact or args.sidebar_workspaces_interact:
+        if args.history or args.history_interact or args.sidebar_workspaces_interact:
             env["JCODE_DESKTOP_SCREENSHOT_HISTORY"] = "1"
         env["VK_DRIVER_FILES"] = str(drivers[0])
         wm_config = root / "openbox.xml"
@@ -578,7 +588,7 @@ def main():
                 time.sleep(0.8 if (args.beta_notice or args.beta_notice_interact) else 2)
                 # Exercise the real launch overlay, then leave other fixtures unobscured.
                 if not (args.beta_notice or args.beta_notice_interact or args.account_sign_in or args.account_sign_in_interact or args.accounts or args.sign_in_steps
-                        or args.changelog):
+                        or args.changelog or args.queue_preview):
                     subprocess.run(["xdotool", "key", "--clearmodifiers", "Escape"],
                                    env=env, cwd=root, check=True, timeout=10)
                     time.sleep(0.3)
@@ -591,19 +601,27 @@ def main():
                 if args.pinned_todo_interact:
                     from pinned_todo_acceptance import verify
                     verify(output, env)
-                if args.queue_interact:
-                    # The streaming fixture has an active turn but no network.
+                if args.queue_interact or args.queue_preview:
+                    # Do not send Escape in preview mode: it interrupts the active turn.
                     subprocess.run(["xdotool", "mousemove", str((canvas_left + width) // 2),
                                     str(height - 50), "click", "1"], env=env, check=True)
-                    for prompt in ("Review the final changes", "Then run the tests"):
+                    prompts = ["Review the final changes", "Then run the tests"]
+                    if args.queue_preview:
+                        prompts.append("Summarize the results")
+                    for prompt in prompts:
                         subprocess.run(["xdotool", "type", "--clearmodifiers", prompt], env=env, check=True)
                         subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+Return"], env=env, check=True)
+                    if args.queue_preview:
+                        # A real draft replaces the randomly selected placeholder.
+                        subprocess.run(["xdotool", "mousemove", "2", "2", "type", "Draft the release notes"],
+                                       env=env, check=True, timeout=10)
                     time.sleep(0.5)
+                if args.queue_interact:
                     proof = root / "queued.png"
                     subprocess.run(["import", "-window", "root", str(proof)], env=env, check=True)
                     shutil.copyfile(proof, output)
                     text = subprocess.check_output(["tesseract", str(proof), "stdout"], env=env, stderr=subprocess.DEVNULL).decode()
-                    for expected in ("Review the final changes", "Then run the tests"):
+                    for expected in prompts:
                         if expected not in text:
                             raise RuntimeError("Ctrl+Enter did not paint the expected queue: " + text)
                     print("Native Ctrl+Enter queue verified on the private display")
@@ -688,6 +706,12 @@ def main():
                 if args.session_map:
                     subprocess.run(["xdotool", "key", "super+o"], env=env, cwd=root, check=True, timeout=10)
                     time.sleep(0.5)
+                if args.wait_for_html:
+                    wait_for_html(app, env, root)
+                if args.settle_seconds:
+                    time.sleep(args.settle_seconds)
+                    if app.poll() is not None:
+                        raise RuntimeError("App exited while settling")
                 subprocess.run(["import", "-window", "root", "png:" + str(output)], env=env, cwd=root, check=True, timeout=15)
                 print(f"Screenshot: {output}\nFixture state: {state.read_text().strip()}")
                 if args.beta_notice_interact:
@@ -771,6 +795,21 @@ def main():
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+
+
+def wait_for_html(app, env, root):
+    """The window state is ready before WebKit has painted its separate browser surface."""
+    end = time.monotonic() + 25
+    while time.monotonic() < end and app.poll() is None:
+        frame = subprocess.check_output(["import", "-window", "root", "png:-"],
+                                        cwd=root, env=env, timeout=10)
+        text = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "6"],
+                                       cwd=root, env={**env, "OMP_THREAD_LIMIT": "1"},
+                                       input=frame, timeout=10).decode().casefold()
+        if "two voices" in text and "choose 01" in text:
+            return
+        time.sleep(0.5)
+    raise RuntimeError("WebKit did not paint the HTML fixture. Check WebKitGTK, PyGObject and English OCR data.")
 
 
 if __name__ == "__main__":

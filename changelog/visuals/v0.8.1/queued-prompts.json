@@ -1,0 +1,14 @@
+{
+  "before": "v0.7.4",
+  "after": "v0.8.1",
+  "published_at": "2026-12-15T08:02:18Z",
+  "entry": "Queued prompts appear as numbered message bubbles above the composer, continuing the conversation’s numbering.",
+  "title": "Queued prompts keep the conversation’s numbering",
+  "caption": "With one message already sent, the next three prompts appear as bubbles numbered 2, 3 and 4. A draft stays in the composer below them.",
+  "alt_before": "A queue labeled Queued lists three follow-ups numbered 1 to 3 above the unsent message “Draft the release notes”.",
+  "alt_after": "The same three follow-ups appear as separate message bubbles numbered 2 to 4 above the unchanged draft.",
+  "fixture": "queue",
+  "size": [640, 560],
+  "crop": [0, 308, 640, 206],
+  "focus": [6, 8, 295, 146]
+}

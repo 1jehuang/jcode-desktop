@@ -1,0 +1,14 @@
+{
+  "before": "v0.7.4",
+  "after": "v0.8.1",
+  "published_at": "2026-12-15T08:02:18Z",
+  "entry": "Interact with sandboxed HTML previews directly in the conversation on supported Linux desktops.",
+  "title": "HTML previews follow the chat theme",
+  "caption": "The built-in font sampler now uses Desktop’s colors. The slider and font choices stay in the conversation, and a right-click reveals the preview controls.",
+  "alt_before": "A white font sampler appears below a visible HTML preview toolbar with Source, Copy, Expand and Pause controls.",
+  "alt_after": "The same font sampler uses the dark conversation palette and starts directly below the prompt without a toolbar.",
+  "fixture": "html",
+  "size": [1000, 760],
+  "crop": [0, 38, 1000, 440],
+  "focus": [16, 58, 968, 80]
+}
