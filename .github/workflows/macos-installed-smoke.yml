@@ -27,6 +27,9 @@ jobs:
   smoke:
     runs-on: macos-15
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,14 +51,14 @@ jobs:
           test -L "$RUNNER_TEMP/mount/Applications"
           ditto "$RUNNER_TEMP/mount/Jcode.app" "$RUNNER_TEMP/Applications/Jcode.app"
           hdiutil detach "$RUNNER_TEMP/mount"
-          ln -s "$RUNNER_TEMP/Applications/Jcode.app" Jcode.app
+          echo "APP=$RUNNER_TEMP/Applications/Jcode.app" >> "$GITHUB_ENV"
       - name: Verify installed bundle
         run: |
-          codesign --verify --deep --strict --verbose=2 Jcode.app
-          test "$(defaults read "$PWD/Jcode.app/Contents/Info" CFBundleIdentifier)" = dev.solosystems.jcode.desktop
-          file Jcode.app/Contents/MacOS/{jcode-desktop,jcode,jcode-harness-api-bridge} | tee binaries.txt
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          test "$(defaults read "$APP/Contents/Info" CFBundleIdentifier)" = dev.solosystems.jcode.desktop
+          file -L "$APP"/Contents/MacOS/{jcode-desktop,jcode,jcode-harness-api-bridge} | tee binaries.txt
           test "$(grep -c 'universal binary with 2 architectures' binaries.txt)" = 3
-          Jcode.app/Contents/MacOS/jcode --version
+          "$APP/Contents/MacOS/jcode" --version
       - name: Launch the app bundle
         if: inputs.expected_update_build == ''
         env:
@@ -66,7 +69,7 @@ jobs:
             if [[ "$CHECK_MENUBAR" == true ]]; then
               test "$(jq -r .pid "$checkpoint")" = "$pid"
             fi
-            "$RUNNER_TEMP/quit-desktop" "$pid" "$PWD/Jcode.app"
+            "$RUNNER_TEMP/quit-desktop" "$pid" "$APP"
             wait "$pid"
             if [[ "$CHECK_MENUBAR" == true ]]; then
               test ! -e "$checkpoint"
@@ -80,7 +83,7 @@ jobs:
             mkdir -m 700 "$JCODE_RUNTIME_DIR"
           fi
           JCODE_DESKTOP_STATE="$RUNNER_TEMP/desktop-state.txt" \
-            Jcode.app/Contents/MacOS/jcode-desktop >"$RUNNER_TEMP/desktop.log" 2>&1 &
+            "$APP/Contents/MacOS/jcode-desktop" >"$RUNNER_TEMP/desktop.log" 2>&1 &
           pid=$!
           sleep 12
           if ! kill -0 "$pid" 2>/dev/null; then
@@ -99,7 +102,7 @@ jobs:
             test ! -e "$marker"
             printf '%s' "$$" > "$marker"
             unset JCODE_NO_MENUBAR
-            Jcode.app/Contents/MacOS/jcode-desktop >"$RUNNER_TEMP/warm.log" 2>&1 &
+            "$APP/Contents/MacOS/jcode-desktop" >"$RUNNER_TEMP/warm.log" 2>&1 &
             pid=$!
             for _ in {1..30}; do
               kill -0 "$pid"
@@ -112,10 +115,10 @@ jobs:
             done
             test "$helper" != "$$"
             test "$(stat -f %i "$socket")" = "$inode"
-            Jcode.app/Contents/MacOS/jcode --no-update menubar --ensure
+            "$APP/Contents/MacOS/jcode" --no-update menubar --ensure
             test "$(cat "$marker")" = "$helper"
             lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
-            Jcode.app/Contents/MacOS/jcode --no-update menubar --json
+            "$APP/Contents/MacOS/jcode" --no-update menubar --json
             quit_gui
             lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
             echo "Menu bar pid=$helper retained its lock after GUI quit"
@@ -125,9 +128,18 @@ jobs:
         run: |
           set -euo pipefail
           helper=$(cat "$HOME/.jcode/menubar.pid")
-          open "$RUNNER_TEMP/Applications/Jcode.app"
-          sleep 12
-          pid=$(pgrep -x jcode-desktop)
+          lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
+          echo "Finder-style open with only menu bar pid=$helper running"
+          open "$APP"
+          for _ in {1..15}; do pgrep -x jcode-desktop >/dev/null && break; sleep 1; done
+          missed=false
+          if ! pid=$(pgrep -x jcode-desktop); then
+            echo "::warning::No GUI after Finder-style open. Starting executable directly for the separate quit probe."
+            missed=true
+            "$APP/Contents/MacOS/jcode-desktop" >"$RUNNER_TEMP/probe.log" 2>&1 &
+            pid=$!
+          fi
+          sleep 5
           kill -0 "$pid"
           lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
           echo "Before bundle-ID quit: GUI=$pid helper=$helper"
@@ -146,7 +158,18 @@ jobs:
           done
           if kill -0 "$pid" 2>/dev/null; then
             echo "::warning::Bundle-ID quit missed GUI pid=$pid. Requesting PID-specific quit."
-            "$RUNNER_TEMP/quit-desktop" "$pid" "$PWD/Jcode.app"
+            "$RUNNER_TEMP/quit-desktop" "$pid" "$APP"
+          fi
+          if [[ "$missed" == true ]]; then
+            if ! kill -0 "$helper" 2>/dev/null; then
+              echo "Retrying Finder-style open with the original helper gone"
+              open "$APP"
+              sleep 10
+              pid=$(pgrep -x jcode-desktop)
+              "$RUNNER_TEMP/quit-desktop" "$pid" "$APP"
+            fi
+            echo "::error::Normal launch failed with a live menu bar"
+            exit 1
           fi
       - name: Update an installed older app and relaunch it
         if: inputs.expected_update_build != ''
@@ -154,7 +177,7 @@ jobs:
           EXPECTED_UPDATE_BUILD: ${{ inputs.expected_update_build }}
         run: |
           set -euo pipefail
-          app="$PWD/Jcode.app"
+          app="$APP"
           before=$(defaults read "$app/Contents/Info" CFBundleVersion)
           test "$before" != "$EXPECTED_UPDATE_BUILD"
 
