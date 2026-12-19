@@ -15,15 +15,22 @@ SPEC.loader.exec_module(RUNTIME)
 class RuntimeSourceTests(unittest.TestCase):
     def sources(self):
         sources = {'Cargo.toml': '', 'crates/jcode-build-meta/Cargo.toml': ''}
+        # Different Desktop crates request different features of the same SDK.
+        requested = {}
         for path, package, features in RUNTIME.runtime_dependencies(ROOT):
+            requested.setdefault((path, package), set()).update(features)
+        for (path, package), features in requested.items():
             sources[path] = f'[package]\nname = "{package}"\n[features]\n' + ''.join(
-                f'"{feature}" = []\n' for feature in features)
+                f'"{feature}" = []\n' for feature in sorted(features))
         sources.update({
             'crates/jcode-harness-api/src/events.rs': (
                 'pub user_connected: bool\naccount_label: Option<String>\neffective_budget: Option<usize>\n'
-                'pub struct HistoryTool {\npub tool: Option<HistoryTool>'
+                'pub struct HistoryTool {\npub tool: Option<HistoryTool>\nPeerUserMessage {\n'
+                'SoftInterruptInjected { content: Option<String> }'
             ),
-            'crates/jcode-sdk/src/client.rs': 'pub supports_inline_html: bool\npub supports_user_response: bool\npub fn runtime_command(',
+            'crates/jcode-sdk/src/client.rs': ('pub supports_inline_html: bool\npub supports_user_response: bool\n'
+                                                'pub fn runtime_command(\npub fn history_snapshot('),
+            'crates/jcode-sdk/src/local_bridge.rs': 'pub fn connect_to_daemon(',
             'crates/jcode-sdk/src/ssh.rs': 'pub supports_inline_html: bool\npub supports_user_response: bool',
             'crates/jcode-sdk/src/collections.rs': 'pub fn create_with_id(',
             'crates/jcode-harness-api/src/runtime_commands.rs': 'pub enum RuntimeCommand {',
@@ -36,6 +43,7 @@ class RuntimeSourceTests(unittest.TestCase):
         self.assertIn(('crates/jcode-voice/Cargo.toml', 'jcode-voice', ['voice-capture']), deps)
         self.assertGreater(sum(package == 'jcode-base' for _, package, _ in deps), 1)
         self.assertIn(('crates/jcode-core/Cargo.toml', 'jcode-core', []), deps)
+        self.assertIn(('crates/jcode-sdk/Cargo.toml', 'jcode-sdk', ['local-bridge']), deps)
 
     def test_compatible_source_passes(self):
         manifests = RUNTIME.verify(ROOT, self.sources().__getitem__)
@@ -62,7 +70,8 @@ class RuntimeSourceTests(unittest.TestCase):
     def test_required_runtime_metadata_fields_cannot_be_omitted(self):
         path = 'crates/jcode-harness-api/src/events.rs'
         for field in ('account_label: Option<String>', 'effective_budget: Option<usize>',
-                      'pub struct HistoryTool', 'pub tool: Option<HistoryTool>'):
+                      'pub struct HistoryTool', 'pub tool: Option<HistoryTool>', 'PeerUserMessage {',
+                      'content: Option<String>'):
             with self.subTest(field=field):
                 sources = self.sources()
                 sources[path] = sources[path].replace(field, '')

@@ -4411,6 +4411,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-harness-api-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "jcode-env",
+ "jcode-harness-api",
+ "jcode-session-types",
+ "jcode-sys",
+ "jcode-todo-policy",
+ "jcode-transport",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "jcode-import-core"
 version = "0.1.0"
 dependencies = [
@@ -4647,6 +4665,7 @@ dependencies = [
  "jcode-applet-types",
  "jcode-env",
  "jcode-harness-api",
+ "jcode-harness-api-server",
  "jcode-provider-metadata",
  "jcode-sys",
  "jcode-todo-policy",
@@ -4658,6 +4677,8 @@ dependencies = [
  "serde_json",
  "socket2",
  "tempfile",
+ "tokio",
+ "tokio-util",
  "url",
  "uuid",
 ]

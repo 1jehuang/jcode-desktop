@@ -85,11 +85,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: 1jehuang/jcode
-          ref: b23fcdcde1b718e28b6b32987070c3e1b5dadde6 # SDK, voice and shared GPUI components
+          ref: eb767e7a2d11594c59966b951ca4abaa7f0e125a # SDK, voice and shared GPUI components
           path: jcode
           submodules: recursive
       - name: Verify runtime source compatibility
-        run: python jcode-desktop/scripts/verify-runtime-source.py --runtime jcode --expected-commit b23fcdcde1b718e28b6b32987070c3e1b5dadde6
+        run: python jcode-desktop/scripts/verify-runtime-source.py --runtime jcode --expected-commit eb767e7a2d11594c59966b951ca4abaa7f0e125a
       - name: Validate release target and publication contracts
         run: python -m unittest discover -s jcode-desktop/tests -p test_release_targets.py -v
       - name: Configure MSVC build environment

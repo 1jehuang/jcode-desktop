@@ -40,6 +40,19 @@ impl LaunchMode {
         })
     }
 
+    /// Native daemon for the requested chat, not the whole single-panel host.
+    /// Keep malformed paths distinct from an absent flag so they fail closed.
+    pub fn session_socket(
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Option<std::path::PathBuf> {
+        args.into_iter().find_map(|arg| {
+            arg.as_ref()
+                .to_str()?
+                .strip_prefix("--session-socket=")
+                .map(Into::into)
+        })
+    }
+
     /// Auxiliary windows never acquire the main instance's global shortcut.
     pub fn instance_name(self, pid: u32) -> Option<String> {
         match self {

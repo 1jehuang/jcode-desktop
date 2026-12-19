@@ -132,6 +132,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forwarded_windows_keep_their_own_session_socket() {
+        for (id, socket) in [
+            ("session_a", "/tmp/daemon one=1.sock"),
+            ("session_b", "/tmp/other.sock"),
+        ] {
+            let launch = WindowLaunch::from_parts(
+                [
+                    "--single-panel".to_owned(),
+                    format!("--session={id}"),
+                    format!("--session-socket={socket}"),
+                ],
+                [("JCODE_SOCKET".into(), "/unrelated.sock".into())],
+            );
+            let forwarded = WindowLaunch::decode(&launch.encode()).unwrap();
+            assert_eq!(forwarded.var("JCODE_SOCKET"), None);
+            assert_eq!(
+                crate::LaunchMode::requested_session(&forwarded.args).as_deref(),
+                Some(id)
+            );
+            assert_eq!(
+                crate::LaunchMode::session_socket(&forwarded.args).as_deref(),
+                Some(std::path::Path::new(socket))
+            );
+        }
+        assert_eq!(crate::LaunchMode::session_socket(["--session=a"]), None);
+    }
+
+    #[test]
     fn wire_form_round_trips_and_drops_unforwarded_environment() {
         let launch = WindowLaunch::from_parts(
             ["--single-panel", "--session=abc", "has space"],

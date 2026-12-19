@@ -19,11 +19,15 @@ API_REQUIREMENTS = {
         r"effective_budget\s*:\s*Option<usize>",
         r"pub\s+struct\s+HistoryTool\b",
         r"pub\s+tool\s*:\s*Option<HistoryTool>",
+        r"\bPeerUserMessage\s*\{",
+        r"\bSoftInterruptInjected\s*\{[^}]*\bcontent\s*:\s*Option<String>",
     ),
+    "crates/jcode-sdk/src/local_bridge.rs": (r"pub\s+fn\s+connect_to_daemon\s*\(",),
     "crates/jcode-sdk/src/client.rs": (
         r"pub\s+supports_inline_html\s*:\s*bool",
         r"pub\s+supports_user_response\s*:\s*bool",
         r"pub\s+fn\s+runtime_command\s*\(",
+        r"pub\s+fn\s+history_snapshot\s*\(",
     ),
     "crates/jcode-sdk/src/ssh.rs": (r"pub\s+supports_inline_html\s*:\s*bool", r"pub\s+supports_user_response\s*:\s*bool",),
     "crates/jcode-sdk/src/collections.rs": (r"pub\s+fn\s+create_with_id\s*\(",),
@@ -49,7 +53,7 @@ def dependency_tables(value):
 def runtime_dependencies(desktop):
     """Derive requirements from every Desktop manifest, including target tables."""
     desktop = Path(desktop).resolve()
-    nominal_runtime = desktop.parent / "jcode"
+    nominal_runtime = (desktop.parent / "jcode").resolve()
     requirements = []
     for manifest in [desktop / "Cargo.toml", *sorted((desktop / "crates").rglob("Cargo.toml"))]:
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))

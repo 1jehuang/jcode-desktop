@@ -22,7 +22,7 @@ test-support = []
 [dependencies]
 jcode-desktop-sys.workspace = true
 jcode-desktop-model.workspace = true
-jcode-sdk = { path = "../../../jcode/crates/jcode-sdk" }
+jcode-sdk = { path = "../../../jcode/crates/jcode-sdk", features = ["local-bridge"] }
 jcode-applet-types = { path = "../../../jcode/crates/jcode-applet-types" }
 async-channel = "2"
 base64 = "0.22"
