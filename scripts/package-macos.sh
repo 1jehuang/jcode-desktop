@@ -117,6 +117,10 @@ for bin in "${BINS[@]}"; do
   chmod 755 "$APP/Contents/MacOS/$bin"
 done
 
+# Give the persistent counter its own LaunchServices identity without shipping
+# two copies of the runtime or changing the CLI path used by existing clients.
+bash "$ROOT/packaging/macos/bundle-runtime.sh" "$APP"
+
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$ROOT/assets/app-icon/icon-1024.png" --out "$OUT/icon.iconset/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
@@ -135,7 +139,7 @@ if [[ "$IDENTITY" != "-" ]]; then SIGN_ARGS+=(--timestamp); fi
 # re-signing every nested bundle with the host application's identity, then
 # seal the framework. Avoid codesign --deep for signing because it can hide a
 # malformed or incompletely signed nested bundle.
-NESTED_SIGN_ARGS=(--force --options runtime --preserve-metadata=identifier,entitlements --sign "$IDENTITY")
+NESTED_SIGN_ARGS=(--force --options runtime "--preserve-metadata=identifier,entitlements" --sign "$IDENTITY")
 if [[ "$IDENTITY" != "-" ]]; then NESTED_SIGN_ARGS+=(--timestamp); fi
 # Autoupdate is a standalone Mach-O binary inside the framework rather than a
 # bundle, so sealing Sparkle.framework does not replace its upstream signature.
@@ -149,6 +153,7 @@ for nested in \
   codesign "${NESTED_SIGN_ARGS[@]}" "$nested"
 done
 codesign "${NESTED_SIGN_ARGS[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
+codesign "${SIGN_ARGS[@]}" "$APP/Contents/Helpers/JcodeRuntime.app"
 for bin in jcode jcode-harness-api-bridge jcode-desktop; do
   codesign "${SIGN_ARGS[@]}" "$APP/Contents/MacOS/$bin"
 done

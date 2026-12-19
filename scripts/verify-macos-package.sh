@@ -11,7 +11,7 @@ source "$ROOT/scripts/apple-network-retry.sh"
 APP="${1:-$ROOT/dist/macos/Jcode.app}"
 DMG="${2:-$ROOT/dist/macos/Jcode-macOS-universal.dmg}"
 EXPECTED_ENTITLEMENTS="$ROOT/packaging/macos/Jcode.entitlements"
-BINS=(jcode-desktop jcode jcode-harness-api-bridge)
+BINS=(MacOS/jcode-desktop MacOS/jcode MacOS/jcode-harness-api-bridge Helpers/JcodeRuntime.app/Contents/MacOS/jcode)
 
 fail() {
   echo "error: $*" >&2
@@ -37,6 +37,17 @@ verify_bundle() {
   [[ "$(plist_value "$plist" CFBundleVersion)" =~ ^[1-9][0-9]*$ ]] || fail "invalid build number"
   [[ "$(cat "$app/Contents/PkgInfo")" == "APPL????" ]] || fail "invalid PkgInfo"
   [[ -s "$app/Contents/Resources/Jcode.icns" ]] || fail "app icon is missing"
+
+  local helper="$app/Contents/Helpers/JcodeRuntime.app"
+  local helper_plist="$helper/Contents/Info.plist"
+  plutil -lint "$helper_plist" >/dev/null
+  [[ "$(plist_value "$helper_plist" CFBundleIdentifier)" == dev.solosystems.jcode.runtime ]] || fail "incorrect runtime identity"
+  [[ "$(plist_value "$helper_plist" CFBundleExecutable)" == jcode ]] || fail "incorrect runtime executable"
+  [[ "$(plist_value "$helper_plist" LSUIElement)" == true ]] || fail "runtime is not an accessory"
+  for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion NSMicrophoneUsageDescription; do
+    [[ "$(plist_value "$helper_plist" "$key")" == "$(plist_value "$plist" "$key")" ]] || fail "mismatched runtime $key"
+  done
+  codesign --verify --strict --verbose=2 "$helper"
 
   local sparkle="$app/Contents/Frameworks/Sparkle.framework"
   local sparkle_executable="$sparkle/Versions/B/Sparkle"
@@ -85,7 +96,7 @@ PY
   fi
 
   for bin in "${BINS[@]}"; do
-    local executable="$app/Contents/MacOS/$bin"
+    local executable="$app/Contents/$bin"
     [[ -x "$executable" ]] || fail "missing executable companion: $bin"
     local executable_archs
     executable_archs="$(lipo -archs "$executable")"
@@ -143,6 +154,9 @@ verify_bundle "$MOUNT/Jcode.app"
 # does not accidentally resolve a Homebrew or developer checkout executable.
 env -i HOME="$SCRATCH" TMPDIR="$SCRATCH" PATH=/usr/bin:/bin \
   "$MOUNT/Jcode.app/Contents/MacOS/jcode" --version >/dev/null
+env -i HOME="$SCRATCH" TMPDIR="$SCRATCH" PATH=/usr/bin:/bin \
+  "$MOUNT/Jcode.app/Contents/MacOS/jcode" --no-update version --json | \
+  python3 -c 'import json, sys; v=json.load(sys.stdin); assert v["git_hash"] and v["update_semver"]'
 
 if [[ "${FIRST_LAUNCH_CHECK:-0}" == 1 ]]; then
   # Exercise the actual Finder/LaunchServices path after a drag-style install,
