@@ -2,10 +2,10 @@ name: macOS legacy auto-update matrix
 run-name: Update every published macOS build to the live appcast
 
 # Installs every published macOS Desktop build exactly as a user has it, lets
-# its embedded Sparkle updater check the live production appcast, quits it the
-# way a user does, and requires the bundle to become the advertised build and
-# relaunch. Nothing here builds from source: only immutable public artifacts
-# and the live feed are exercised, so this proves the real upgrade path.
+# its embedded Sparkle updater check the live production appcast, requests an
+# AppKit quit, and requires the bundle to become the advertised build and
+# relaunch. Desktop itself is never built from source: the test exercises
+# only published app bundles and the live feed.
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
           build=$(printf '%s' "$feed" | python3 -c 'import sys,xml.etree.ElementTree as E;n={"s":"http://www.andymatuschak.org/xml-namespaces/sparkle"};i=E.fromstring(sys.stdin.read()).find("./channel/item");print(i.find("s:version",n).text)')
           version=$(printf '%s' "$feed" | python3 -c 'import sys,xml.etree.ElementTree as E;n={"s":"http://www.andymatuschak.org/xml-namespaces/sparkle"};i=E.fromstring(sys.stdin.read()).find("./channel/item");print(i.find("s:shortVersionString",n).text)')
           if [[ -n "$REQUESTED" ]]; then
-            tags=$(printf '%s\n' $REQUESTED | jq -R . | jq -sc .)
+            tags=$(jq -cn --arg tags "$REQUESTED" '[$tags | scan("\\S+")]')
           else
             # Published (non-draft) releases that ship a macOS DMG, excluding
             # the build the feed already advertises.
@@ -83,6 +83,13 @@ jobs:
       APP: /Applications/Jcode.app
       BUNDLE_ID: dev.solosystems.jcode.desktop
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts/quit-macos-desktop.swift
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Prepare PID-specific AppKit quit check
+        run: swiftc scripts/quit-macos-desktop.swift -o "$RUNNER_TEMP/quit-desktop"
       - name: Install the published build like a user
         env:
           GH_TOKEN: ${{ github.token }}
@@ -116,7 +123,8 @@ jobs:
           echo "LOG_PID=$!" >> "$GITHUB_ENV"
           open "$APP"
           for _ in {1..60}; do pgrep -x jcode-desktop >/dev/null && break; sleep 1; done
-          pgrep -x jcode-desktop >/dev/null
+          pid=$(pgrep -x jcode-desktop)
+          echo "Launched $TAG pid=$pid"
 
           # Every updater-enabled build checks at launch and, with
           # SUAutomaticallyUpdate, downloads and prepares the installer in the
@@ -151,19 +159,15 @@ jobs:
           done
           sleep 20
 
-          # The same Apple Event as Cmd+Q, not a signal.
-          osascript -e "tell application id \"$BUNDLE_ID\" to quit" || true
-          for _ in {1..30}; do pgrep -x jcode-desktop >/dev/null || break; sleep 1; done
-          if pgrep -x jcode-desktop >/dev/null; then
-            echo "::warning::Quit did not finish in 30s, sending SIGTERM"
-            pkill -TERM -x jcode-desktop || true
-          fi
+          # Target the original GUI, not a bundled menu-bar accessory. A
+          # forced cleanup is not proof that the installed app quit normally.
+          "$RUNNER_TEMP/quit-desktop" "$pid" "$APP"
 
       - name: Require the advertised build and relaunch it
         run: |
           set -euo pipefail
           build=""
-          for i in {1..180}; do
+          for _ in {1..180}; do
             # The bundle is briefly absent during Sparkle's atomic swap.
             build=$(defaults read "$APP/Contents/Info" CFBundleVersion 2>/dev/null || true)
             [[ "$build" == "$EXPECTED_BUILD" ]] && break
@@ -176,14 +180,15 @@ jobs:
           sleep 5
           open "$APP"
           sleep 15
-          pgrep -x jcode-desktop >/dev/null
-          osascript -e "tell application id \"$BUNDLE_ID\" to quit" || true
+          pid=$(pgrep -x jcode-desktop)
+          echo "Relaunched build $build pid=$pid"
+          "$RUNNER_TEMP/quit-desktop" "$pid" "$APP"
           echo "### $TAG (build $BEFORE_BUILD) updated to build $build and relaunched" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect updater diagnostics
         if: always()
         run: |
-          kill "${LOG_PID:-0}" 2>/dev/null || true
+          if [[ -n "${LOG_PID:-}" ]]; then kill "$LOG_PID" 2>/dev/null || true; fi
           mkdir -p diagnostics
           cp "$RUNNER_TEMP/sparkle.log" diagnostics/ 2>/dev/null || true
           defaults read "$BUNDLE_ID" > diagnostics/defaults.txt 2>&1 || true

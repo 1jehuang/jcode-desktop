@@ -15,6 +15,10 @@ on:
         description: Check menu bar opt-out and recovery on a warm launch (0.8.2 or newer)
         type: boolean
         default: false
+      probe_bundle_quit:
+        description: Compare legacy bundle-ID quit routing after the menu bar test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +28,13 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts/quit-macos-desktop.swift
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Prepare PID-specific AppKit quit check
+        run: swiftc scripts/quit-macos-desktop.swift -o "$RUNNER_TEMP/quit-desktop"
       - name: Download published beta
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,8 +62,21 @@ jobs:
           CHECK_MENUBAR: ${{ inputs.verify_menubar }}
         run: |
           set -euo pipefail
+          quit_gui() {
+            if [[ "$CHECK_MENUBAR" == true ]]; then
+              test "$(jq -r .pid "$checkpoint")" = "$pid"
+            fi
+            "$RUNNER_TEMP/quit-desktop" "$pid" "$PWD/Jcode.app"
+            wait "$pid"
+            if [[ "$CHECK_MENUBAR" == true ]]; then
+              test ! -e "$checkpoint"
+              echo "Clean GUI exit pid=$pid, recovery checkpoint disarmed"
+            fi
+          }
           if [[ "$CHECK_MENUBAR" == true ]]; then
             export JCODE_RUNTIME_DIR="$RUNNER_TEMP/desktop-runtime" JCODE_NO_MENUBAR=1
+            export XDG_STATE_HOME="$RUNNER_TEMP/desktop-state"
+            checkpoint="$XDG_STATE_HOME/jcode-desktop/crash-recovery.json"
             mkdir -m 700 "$JCODE_RUNTIME_DIR"
           fi
           JCODE_DESKTOP_STATE="$RUNNER_TEMP/desktop-state.txt" \
@@ -64,8 +88,7 @@ jobs:
             echo "Jcode Desktop exited during launch" >&2
             exit 1
           fi
-          kill "$pid"
-          wait "$pid" || true
+          quit_gui
           if [[ "$CHECK_MENUBAR" == true ]]; then
             # Reuse the same daemon without a helper. A live unrelated PID
             # in the old marker must not prevent the counter from returning.
@@ -78,8 +101,7 @@ jobs:
             unset JCODE_NO_MENUBAR
             Jcode.app/Contents/MacOS/jcode-desktop >"$RUNNER_TEMP/warm.log" 2>&1 &
             pid=$!
-            trap 'kill "$pid" 2>/dev/null || true' EXIT
-            for attempt in {1..30}; do
+            for _ in {1..30}; do
               kill -0 "$pid"
               helper=$(cat "$marker")
               if [[ "$helper" =~ ^[0-9]+$ && "$helper" != "$$" ]] &&
@@ -94,6 +116,37 @@ jobs:
             test "$(cat "$marker")" = "$helper"
             lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
             Jcode.app/Contents/MacOS/jcode --no-update menubar --json
+            quit_gui
+            lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
+            echo "Menu bar pid=$helper retained its lock after GUI quit"
+          fi
+      - name: Observe bundle-ID quit routing on a separate Finder-style launch
+        if: inputs.expected_update_build == '' && inputs.verify_menubar && inputs.probe_bundle_quit
+        run: |
+          set -euo pipefail
+          helper=$(cat "$HOME/.jcode/menubar.pid")
+          open "$RUNNER_TEMP/Applications/Jcode.app"
+          sleep 12
+          pid=$(pgrep -x jcode-desktop)
+          kill -0 "$pid"
+          lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
+          echo "Before bundle-ID quit: GUI=$pid helper=$helper"
+          osascript -e 'tell application id "dev.solosystems.jcode.desktop" to quit'
+          for _ in {1..30}; do
+            if ! kill -0 "$pid" 2>/dev/null || ! kill -0 "$helper" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          sleep 2
+          for process in "$pid" "$helper"; do
+            if kill -0 "$process" 2>/dev/null; then
+              echo "After bundle-ID quit: pid=$process still running"
+            else
+              echo "After bundle-ID quit: pid=$process exited"
+            fi
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "::warning::Bundle-ID quit missed GUI pid=$pid. Requesting PID-specific quit."
+            "$RUNNER_TEMP/quit-desktop" "$pid" "$PWD/Jcode.app"
           fi
       - name: Update an installed older app and relaunch it
         if: inputs.expected_update_build != ''
@@ -122,12 +175,8 @@ jobs:
           # to finish, then request a normal application quit rather than killing
           # the process and bypassing Sparkle's termination observer.
           sleep 90
-          if pgrep -x jcode-desktop >/dev/null; then
-            pkill -TERM -x jcode-desktop || true
-            for attempt in {1..30}; do
-              pgrep -x jcode-desktop >/dev/null || break
-              sleep 1
-            done
+          if pid=$(pgrep -x jcode-desktop); then
+            "$RUNNER_TEMP/quit-desktop" "$pid" "$app"
           else
             echo "Jcode exited while Sparkle handled the update"
           fi
@@ -148,5 +197,5 @@ jobs:
 
           open "$app"
           sleep 12
-          pgrep -x jcode-desktop >/dev/null
-          pkill -TERM -x jcode-desktop || true
+          pid=$(pgrep -x jcode-desktop)
+          "$RUNNER_TEMP/quit-desktop" "$pid" "$app"
