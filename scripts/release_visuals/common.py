@@ -4,6 +4,7 @@ pipeline should need a checkout or credentials for the other project.
 """
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -40,6 +41,11 @@ def _parse(path, data, product):
         value = scene.get(field)
         if not isinstance(value, str) or not value.strip() or PRIVATE.search(value):
             raise ValueError(f'Invalid or private public text: {field}')
+    published = scene.get('published_at')
+    if published is not None:
+        if not isinstance(published, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', published):
+            raise ValueError('Expected a UTC publication date: YYYY-MM-DDTHH:MM:SSZ')
+        datetime.strptime(published, '%Y-%m-%dT%H:%M:%SZ')
     if product not in RENDERERS:
         raise ValueError('Expected desktop or mobile')
     versions = [scene.get(key) for key in SIDES]
@@ -159,6 +165,9 @@ def render(path: Path, output: Path, product: str, capture, *, check=False) -> P
     width, height = images[0].size
     regions = _regions(*images, scene.get('focus', [0, 0, width, height]))
     metadata = {key: scene[key] for key in (*SIDES, *COPY)}
+    for field in ('entry', 'published_at'):
+        if field in scene:
+            metadata[field] = scene[field]
     metadata.update(product=product, width=width, height=height, regions=regions, source=source)
     if not check:
         dest.parent.mkdir(parents=True, exist_ok=True)

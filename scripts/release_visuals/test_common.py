@@ -21,6 +21,7 @@ class ComparisonTests(unittest.TestCase):
         self.path.parent.mkdir()
         self.scene = dict(before='v0.9.0', after='v0.10.0', crop=[10, 5, 110, 70],
                           title='Queue', caption='Read each queued message.',
+                          entry='Review the entire queue.', published_at='2026-11-01T02:03:04Z',
                           alt_before='One row', alt_after='Three rows', internal='never-export')
         self.calls = []
 
@@ -48,6 +49,8 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(manifest['regions'], [[8, 9, 24, 22], [73, 45, 29, 20]])
         self.assertEqual(manifest['source']['scene_sha256'], common.sha256(self.path))
         self.assertEqual(manifest['source']['size'], [140, 80])
+        self.assertEqual(manifest['published_at'], self.scene['published_at'])
+        self.assertEqual(manifest['entry'], self.scene['entry'])
         for side in common.SIDES:
             image = folder / (side + '.webp')
             self.assertEqual(manifest['source'][side]['webp_sha256'], common.sha256(image))
@@ -101,7 +104,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual((out / 'after.webp').read_bytes(), b'stale')
 
     def test_reject_wrong_product_private_text_and_invalid_geometry(self):
-        for change in ({'before': 'v0.11.0'}, {'after': 'v0.11.0'}, {'before': 'build-123'},
+        for change in ({'published_at': 'Dec 10'}, {'before': 'v0.11.0'}, {'after': 'v0.11.0'}, {'before': 'build-123'},
                        {'before': 'v0.9.0-beta.1'}, {'title': 'user@example.org'},
                        {'caption': '/home/someone/project'}, {'focus': [100, 10, 12, 34]},
                        {'crop': [0, 1, True, 5]}, {'crop': [3, 4, 0, 45]}):
