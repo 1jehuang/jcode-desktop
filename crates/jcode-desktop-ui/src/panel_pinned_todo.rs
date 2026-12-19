@@ -158,14 +158,16 @@ mod tests {
         vcx.simulate_window_resize(window, gpui::size(px(390.), px(844.)));
         vcx.run_until_parked();
         let compact = vcx.debug_bounds("pinned-todo-card").unwrap();
-        let state = vcx.debug_bounds("pinned-todo-intent-state").unwrap();
+        let intent = vcx.debug_bounds("pinned-todo-intention").unwrap();
         let progress = vcx.debug_bounds("pinned-todo-progress").unwrap();
-        assert!(state.bottom() <= progress.top());
+        assert!(intent.bottom() <= progress.top());
         assert!(vcx.debug_bounds("pinned-todo-blocker").is_some());
+        // Sign-in takes priority over the active task in the collapsed summary.
         assert!(
-            vcx.debug_bounds("selectable-text-pinned-todo-task-1-0")
+            vcx.debug_bounds("selectable-text-pinned-todo-summary-2")
                 .is_some()
         );
+        assert!(vcx.debug_bounds("selectable-text-pinned-todo-summary-1").is_none());
         assert!(
             vcx.debug_bounds("selectable-text-pinned-todo-task-0-0")
                 .is_none()
@@ -173,7 +175,9 @@ mod tests {
         vcx.simulate_click(progress.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
         assert!(panel.read_with(vcx, |panel, _| panel.todos_expanded));
-        assert_eq!(vcx.debug_bounds("pinned-todo-intent-state"), Some(state));
+        assert_eq!(vcx.debug_bounds("pinned-todo-intention"), Some(intent));
+        assert!(vcx.debug_bounds("selectable-text-pinned-todo-summary-2").is_none());
+        assert!(vcx.debug_bounds("selectable-text-pinned-todo-task-1-0").is_some());
         assert_eq!(vcx.debug_bounds("pinned-todo-progress"), Some(progress));
         assert!(vcx.debug_bounds("pinned-todo-phase-1").is_some());
         assert!(vcx.debug_bounds("pinned-todo-phase-2").is_some());

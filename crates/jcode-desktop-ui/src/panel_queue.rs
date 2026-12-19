@@ -121,7 +121,8 @@ impl Panel {
         self.provisional_items = 0;
         self.provisional_task = None;
         self.awaiting_persisted = false;
-        if self.items.is_empty() && custom_session_title(&previous, self.title.as_ref()).is_none() {
+        // Never carry an old runtime's generated ID into a replacement tab.
+        if custom_session_title(&previous, self.title.as_ref()).is_none() {
             self.title = "New session".into();
         }
         self.input

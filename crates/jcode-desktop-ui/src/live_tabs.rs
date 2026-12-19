@@ -2403,7 +2403,21 @@ mod tests {
         vcx.run_until_parked();
         let first = vcx.debug_bounds("live-session-tab-0").unwrap();
         assert!(first.left() >= track.left());
-        vcx.update(|window, cx| window.simulate_mouse_move(first.center(), cx));
+        let slot = vcx.debug_bounds("live-session-tab-0-slot").unwrap();
+        vcx.simulate_mouse_move(slot.center(), None, gpui::Modifiers::default());
+        vcx.run_until_parked();
+        workspace.update(vcx, |w, cx| {
+            assert_eq!(w.live_tabs.hovered, Some(w.slots[0].panel.entity_id().as_u64()));
+            w.live_tabs.settle();
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        // The tab expands in place. Only its action buttons have tooltips.
+        assert!(vcx.debug_bounds("live-session-tab-tooltip").is_none());
+        let close = vcx.debug_bounds("close-session-button-0").unwrap();
+        vcx.simulate_mouse_move(close.center(), None, gpui::Modifiers::default());
         vcx.run_until_parked();
         vcx.executor().advance_clock(Duration::from_secs(1));
         vcx.run_until_parked();

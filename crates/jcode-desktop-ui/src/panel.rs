@@ -881,11 +881,13 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         self.session_id = session.session_id;
-        self.title = session
-            .title
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| short_id(&self.session_id))
-            .into();
+        if let Some(title) = session.title.filter(|title| !title.trim().is_empty()) {
+            self.title = title.into();
+        } else if self.items.is_empty() || self.title.as_ref() == "New session" {
+            // A replacement for a missing session can already have a visible
+            // transcript and title. Do not rename it to a generated ID.
+            self.title = short_id(&self.session_id).into();
+        }
         // Older bridges report no directory for a session that has not
         // persisted yet. Keep the draft's requested directory in that case.
         if let Some(dir) = session.working_dir.filter(|dir| !dir.trim().is_empty()) {
@@ -9698,16 +9700,17 @@ Goals:
             .debug_bounds("pinned-todo-details-paper")
             .expect("the compact card has a frame");
         let intent = vcx
-            .debug_bounds("pinned-todo-intent-row")
+            .debug_bounds("pinned-todo-intention")
             .expect("intent row heads the card");
         assert!(intent.top() >= paper.top());
         let count = vcx
             .debug_bounds("pinned-todo-count")
             .expect("progress count");
         assert!(count.right() <= paper.right());
-        assert!(vcx.debug_bounds("pinned-todo-intent-state").is_some());
+        assert!(vcx.debug_bounds("selectable-text-pinned-todo-intention").is_some());
         assert!(vcx.debug_bounds("todo-row-confidence").is_some());
-        let rows = vcx.debug_bounds("todo-row").expect("task rows");
+        let rows = vcx.debug_bounds("todo-card-body").expect("task summary");
+        assert!(vcx.debug_bounds("selectable-text-pinned-todo-summary-1").is_some());
         assert!(rows.top() > intent.bottom());
     }
 }
