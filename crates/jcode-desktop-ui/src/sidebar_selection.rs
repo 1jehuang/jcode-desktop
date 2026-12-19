@@ -166,6 +166,108 @@ mod tests {
     }
 
     #[gpui::test]
+    fn empty_upgrade_snapshot_waits_for_real_history_and_seeds_only_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::tests::session_info;
+        let (workspace, vcx) = cx.add_window_view(|_, cx| {
+            let mut w = Workspace::for_test(learning::Coach::new(), cx);
+            w.push_test_panel("session_open", cx);
+            w
+        });
+        workspace.update_in(vcx, |w, window, cx| {
+            let old = w.snapshot(window, cx).unwrap();
+            assert!(old.sidebar_past_persisted && old.sidebar_closed_sessions.is_empty());
+            w.apply_snapshot(old, cx);
+            w.apply(Update::Sessions { sessions: vec![] }, cx);
+            let mut connected = session_info("external", None);
+            connected.user_connected = true;
+            let mut child = session_info("worker", None);
+            child.parent_session_id = Some("session_open".into());
+            let mut archived = session_info("archived", None);
+            archived.archived = true;
+            w.apply(
+                Update::Sessions {
+                    sessions: vec![
+                        connected,
+                        child,
+                        archived,
+                        session_info(Panel::STARTUP_SESSION_ID, None),
+                    ],
+                },
+                cx,
+            );
+            assert!(w.seed_sidebar_past);
+            assert!(w.sidebar_closed_sessions.is_empty());
+            let early = w.snapshot_for_reload(window, cx).unwrap();
+            assert!(!early.sidebar_past_persisted);
+            w.apply_snapshot(early, cx);
+            let history = session_info("prior", Some("Previous chat"));
+            w.apply(
+                Update::Sessions {
+                    sessions: vec![history.clone()],
+                },
+                cx,
+            );
+            assert!(!w.seed_sidebar_past);
+            w.apply(
+                Update::Sessions {
+                    sessions: vec![history, session_info("later", None)],
+                },
+                cx,
+            );
+            assert_eq!(w.sidebar_closed_sessions, HashSet::from(["prior".into()]));
+            assert!(w.snapshot(window, cx).unwrap().sidebar_past_persisted);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        workspace.read_with(vcx, |w, _| {
+            let ids = w
+                .sidebar_session_layout
+                .iter()
+                .map(|row| row.session_id.as_str())
+                .collect::<Vec<_>>();
+            assert!(
+                ids.contains(&"prior"),
+                "recovered chat must be clickable: {ids:?}"
+            );
+            assert!(!ids.contains(&"later"));
+        });
+    }
+
+    #[gpui::test]
+    fn auxiliary_windows_never_reseed_primary_history(cx: &mut gpui::TestAppContext) {
+        let (workspace, vcx) =
+            cx.add_window_view(|_, cx| Workspace::for_test(learning::Coach::new(), cx));
+        workspace.update_in(vcx, |w, window, cx| {
+            for arg in ["--single-panel", "--resume", "--no-sidebar", "--workspace"] {
+                w.launch.args = vec![arg.into()];
+                let mut snapshot = w.snapshot(window, cx).unwrap();
+                snapshot.sidebar_past_persisted = false;
+                w.apply_snapshot(snapshot, cx);
+                assert!(!w.seed_sidebar_past, "{arg}");
+            }
+        });
+    }
+
+    #[test]
+    fn startup_history_prioritizes_pins_then_recent_closed_threads() {
+        use super::super::tests::session_info;
+        let sessions = (0..50)
+            .map(|i| {
+                let mut s = session_info(&format!("chat-{i}"), None);
+                s.saved = i == 0;
+                s.updated_at_ms = Some(i);
+                s
+            })
+            .collect::<Vec<_>>();
+        let ids = sidebar_past_seed(&sessions, &HashSet::from(["chat-49"]));
+        assert_eq!(ids.len(), SIDEBAR_PAST_SEED);
+        assert_eq!(&ids[..3], ["chat-0", "chat-48", "chat-47"]);
+        assert!(!ids.contains(&"chat-1".into()));
+    }
+
+    #[gpui::test]
     fn past_sessions_survive_reload_and_window_recovery(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut workspace = Workspace::for_test(learning::Coach::new(), cx);

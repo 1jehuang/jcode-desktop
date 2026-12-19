@@ -122,7 +122,8 @@ def click_sidebar_text(output, env, root, phrase, label):
     ui = NativeUI(output, env, root)
 
     def locate(image):
-        words = ui.words(image, (8, 140, 256, image.height - 20), label)
+        # The first live row can start above y=140 in the compact project header.
+        words = ui.words(image, (8, 80, 220, image.height - 20), label)
         try:
             return phrase_bounds(words, phrase)
         except AssertionError:

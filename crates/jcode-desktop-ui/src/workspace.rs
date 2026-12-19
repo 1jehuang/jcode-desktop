@@ -644,8 +644,7 @@ pub struct WorkspaceSnapshot {
     recent_accounts: Vec<String>,
     #[serde(default)]
     sidebar_closed_sessions: HashSet<String>,
-    /// False for snapshots written before Past survived restarts. Those
-    /// windows lost their Past list, so it is reseeded from recent sessions.
+    /// False for old snapshots or a checkpoint taken before history arrived.
     #[serde(default)]
     sidebar_past_persisted: bool,
     #[serde(default)]
@@ -840,8 +839,7 @@ pub struct Workspace {
     sessions: Vec<jcode_sdk::SessionInfo>,
     /// Past rows belong to this window only, never the durable session catalog.
     sidebar_closed_sessions: HashSet<String>,
-    /// Reseed Past from recent sessions on the next catalog load (legacy
-    /// snapshots that dropped Past across restarts and updates).
+    /// Rebuild missing history once, not on every background catalog poll.
     seed_sidebar_past: bool,
     /// Sessions the shared daemon is running a turn for right now, from its
     /// streaming markers, with the sidebar mark shown while no panel is open.
@@ -942,8 +940,8 @@ impl Workspace {
         let performance_enabled = crate::performance::enabled(std::env::args_os());
         let resume_requested = jcode_desktop_api::LaunchMode::resume_requested(&launch.args);
         let resume_snapshot = snapshot.as_ref().map(|snapshot| snapshot.resume.clone());
-        let single_panel = jcode_desktop_api::LaunchMode::from_args(&launch.args)
-            == jcode_desktop_api::LaunchMode::SinglePanel;
+        let launch_mode = jcode_desktop_api::LaunchMode::from_args(&launch.args);
+        let single_panel = launch_mode == jcode_desktop_api::LaunchMode::SinglePanel;
 
         // Wake immediately when a bridge update arrives rather than polling an
         // empty channel at the display refresh rate.
@@ -1173,7 +1171,9 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
-            seed_sidebar_past: false,
+            // Normal quit removes the crash checkpoint. A cold launch (also
+            // Finder/Sparkle after an update) must not depend on that file.
+            seed_sidebar_past: launch_mode == jcode_desktop_api::LaunchMode::Workspace,
             daemon_running: HashMap::new(),
             pinned_working_dir: crate::config::get().workspace.pinned_working_dir.clone(),
             remotes: remotes::Machines::from_config(),
@@ -1391,12 +1391,14 @@ impl Workspace {
                 workspace.slots[0].panel = panel;
             }
             if std::env::var("JCODE_DESKTOP_SCREENSHOT_HISTORY").as_deref() == Ok("1") {
+                let mut sessions = workspace.sessions.clone();
                 for index in 0..80 {
                     let mut session = workspace.sessions[0].clone();
                     session.session_id = format!("screenshot-history-{index:02}");
                     session.title = Some(format!("History session {index:02}"));
-                    workspace.sessions.push(session);
+                    sessions.push(session);
                 }
+                workspace.apply(Update::Sessions { sessions }, cx);
             }
             if std::env::var("JCODE_DESKTOP_SCREENSHOT_NOTIFICATION").as_deref() == Ok("1") {
                 workspace.showcase_cue = Some(ShowcaseCue {
@@ -1708,7 +1710,7 @@ impl Workspace {
             // Past belongs to this window, and a restarted or updated app
             // restores the same window, so it must survive persistence too.
             sidebar_closed_sessions: self.sidebar_closed_sessions.clone(),
-            sidebar_past_persisted: true,
+            sidebar_past_persisted: !self.seed_sidebar_past,
             sidebar_view: self.sidebar_view,
             tutorial_page: self.tutorial_page,
             slots: slots
@@ -1749,8 +1751,11 @@ impl Workspace {
         self.side_panel_snapshots = snapshot.side_panel_snapshots;
         self.layout_mode = snapshot.layout_mode;
         self.recent_accounts = snapshot.recent_accounts;
-        self.seed_sidebar_past =
-            !snapshot.sidebar_past_persisted && snapshot.sidebar_closed_sessions.is_empty();
+        // 0.8.1 also marked an empty list as persisted, even when history
+        // had never loaded. Standalone and sidebar-free windows stay isolated.
+        self.seed_sidebar_past = jcode_desktop_api::LaunchMode::from_args(&self.launch.args)
+            == jcode_desktop_api::LaunchMode::Workspace
+            && (!snapshot.sidebar_past_persisted || snapshot.sidebar_closed_sessions.is_empty());
         self.sidebar_closed_sessions = snapshot.sidebar_closed_sessions;
         self.sidebar_view = snapshot.sidebar_view;
         self.tutorial_page = snapshot.tutorial_page.min(2);
@@ -2219,10 +2224,19 @@ impl Workspace {
                 }
             }
             Update::Sessions { sessions } => {
-                if self.seed_sidebar_past && !sessions.is_empty() {
-                    self.seed_sidebar_past = false;
-                    self.sidebar_closed_sessions
-                        .extend(legacy_sidebar_past_seed(&sessions));
+                if self.seed_sidebar_past {
+                    let open = self
+                        .slots
+                        .iter()
+                        .map(|slot| slot.panel.read(cx).session_id.as_str())
+                        .collect::<HashSet<_>>();
+                    let recent = sidebar_past_seed(&sessions, &open);
+                    // Empty, connected-only and placeholder catalogs can all
+                    // arrive before the saved sessions. Keep waiting for them.
+                    if !recent.is_empty() {
+                        self.sidebar_closed_sessions.extend(recent);
+                        self.seed_sidebar_past = false;
+                    }
                 }
                 if self.pinned_working_dir.is_none()
                     && let Some(directory) = most_used_working_dir(&sessions)
@@ -5707,8 +5721,8 @@ impl Workspace {
                 });
             }
         }
-        // Only this window's explicitly closed sessions belong in Past. Keep
-        // the full runtime catalog elsewhere for search and session recovery.
+        // Past contains the startup history and sessions closed in this
+        // window. Later polls must not import unrelated sessions.
         catalog.retain(|session| {
             open_marks.contains_key(&session.session_id)
                 || session.user_connected
@@ -9379,19 +9393,26 @@ fn sidebar_session_order(sessions: &[jcode_sdk::SessionInfo]) -> Vec<jcode_sdk::
     ordered
 }
 
-/// Recent sessions to restore into Past for windows whose Past list was
-/// dropped by older releases on restart or update.
-const LEGACY_SIDEBAR_PAST_SEED: usize = 30;
+/// Bound cold-start recovery independently of the searchable catalog.
+const SIDEBAR_PAST_SEED: usize = 30;
 
-fn legacy_sidebar_past_seed(sessions: &[jcode_sdk::SessionInfo]) -> Vec<String> {
+fn sidebar_past_seed(sessions: &[jcode_sdk::SessionInfo], open: &HashSet<&str>) -> Vec<String> {
     let mut recent = sessions
         .iter()
-        .filter(|session| !session.archived && session.parent_session_id.is_none())
+        .filter(|session| {
+            !session.archived
+                && session.parent_session_id.is_none()
+                && !session.user_connected
+                && !open.contains(session.session_id.as_str())
+                && !Panel::is_pending_session_id(&session.session_id)
+        })
         .collect::<Vec<_>>();
-    recent.sort_by_key(|session| std::cmp::Reverse(sidebar_session_recency_ms(session)));
+    recent.sort_by_key(|session| {
+        std::cmp::Reverse((session.saved, sidebar_session_recency_ms(session)))
+    });
     recent
         .into_iter()
-        .take(LEGACY_SIDEBAR_PAST_SEED)
+        .take(SIDEBAR_PAST_SEED)
         .map(|session| session.session_id.clone())
         .collect()
 }

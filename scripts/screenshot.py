@@ -481,7 +481,8 @@ def main():
             env["JCODE_DESKTOP_SCREENSHOT_SIGN_IN_STEPS"] = "1"
         config = root / "desktop.toml"
         config.write_text(f'[appearance]\nlayout_mode = "{args.layout_mode}"\ntheme = "{args.theme}"\n'
-                          + (f"ai_font = {json.dumps(args.ai_font)}\n" if args.ai_font else ""))
+                          + (f"ai_font = {json.dumps(args.ai_font)}\n" if args.ai_font else "")
+                          + ("[workspace]\nsidebar = true\n" if args.history_interact else ""))
         if args.notification:
             env["JCODE_DESKTOP_SCREENSHOT_NOTIFICATION"] = "1"
         env["JCODE_DESKTOP_CONFIG"] = str(config)
@@ -610,10 +611,11 @@ def main():
                     # Locate rendered titles so header rows (such as Default
                     # directory) can grow without silently clicking another session.
                     from default_directory_acceptance import click_sidebar_text
+                    # Avoid the fixture font's slashed zero, often read as 8.
                     for step, (title, session_id) in enumerate([
-                            ("History session 06", "screenshot-history-06"),
+                            ("History session 12", "screenshot-history-12"),
                             ("Review markdown", "screenshot-fixture"),
-                            ("History session 06", "screenshot-history-06")]):
+                            ("History session 12", "screenshot-history-12")]):
                         click_sidebar_text(output, env, root, title, f"history-click-{step}")
                         deadline = time.monotonic() + 10
                         while True:
@@ -626,9 +628,21 @@ def main():
                             if app.poll() is not None or time.monotonic() > deadline:
                                 raise RuntimeError("History click lost session or keyboard focus: " + text)
                             time.sleep(.05)
-                    subprocess.run(["xdotool", "type", "history click typing works"],
+                    draft = "history click typing works"
+                    subprocess.run(["xdotool", "type", draft],
                                    env=env, cwd=root, check=True, timeout=10)
-                    time.sleep(.5)
+                    deadline = time.monotonic() + 5
+                    while True:
+                        lines = state.read_text().splitlines()
+                        navigation = next((json.loads(line.split("=", 1)[1]) for line in lines
+                                           if line.startswith("navigation=")), {})
+                        drafts = {panel["session"]: panel["draft_chars"]
+                                  for row in navigation.get("rows", []) for panel in row["panels"]}
+                        if drafts == {"screenshot-fixture": 0, "screenshot-history-12": len(draft)}:
+                            break
+                        if app.poll() is not None or time.monotonic() > deadline:
+                            raise RuntimeError(f"Restored session did not receive keyboard input: {drafts}")
+                        time.sleep(.05)
                 if args.focus_panel is not None:
                     # The fixture shows a 264px sidebar and 12px page connector.
                     # Native X11

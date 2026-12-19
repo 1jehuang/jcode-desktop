@@ -132,7 +132,9 @@ fn bridge_loop(
     let (commands, rx) = channel();
     let (updates, updates_rx) = update_channel();
     let internal = commands.clone();
-    let handle = std::thread::spawn(move || run_with_transports(updates, rx, internal, pool));
+    let handle = std::thread::spawn(move || {
+        run_with_transports(updates, rx, internal, pool, Default::default())
+    });
     (commands, updates_rx, handle)
 }
 

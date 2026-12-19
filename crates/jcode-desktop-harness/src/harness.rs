@@ -759,7 +759,7 @@ fn should_detach_on_drop(processing: bool) -> bool {
     !processing
 }
 
-fn start_local_runtime(updates: UpdateSender) {
+fn start_local_runtime(updates: UpdateSender, ready: Sender<()>) {
     // A self-dev reload deliberately takes the runtime socket away for a short
     // time. Keep this bridge (and therefore the GPUI/Wayland process) alive
     // while it comes back instead of turning a transient failure into a dead
@@ -791,24 +791,23 @@ fn start_local_runtime(updates: UpdateSender) {
             }
         }
     }
-    // Neither persisted history scanning nor a busy daemon's list request
-    // should delay creating the first interactive session.
-    refresh_sessions(
-        updates.clone(),
-        true,
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    );
+    let _ = ready.send(());
     let _ = updates.send(Update::Connected);
 }
 
 fn run(updates: UpdateSender, commands: Receiver<Command>, internal: Sender<Command>) {
+    // An update can leave the new companion waiting for the old daemon. Read
+    // history immediately, but keep disk, API and periodic replies in order.
+    let (ready, wait_for_runtime) = channel();
+    let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    refresh_sessions(updates.clone(), Some(wait_for_runtime), in_flight.clone());
     // Local startup must not gate SSH work. In particular a broken/missing
     // local runtime cannot strand restored remote panels or remote creates.
     std::thread::Builder::new()
         .name("jcode-bridge-local-startup".into())
         .spawn({
             let updates = updates.clone();
-            move || start_local_runtime(updates)
+            move || start_local_runtime(updates, ready)
         })
         .expect("spawn local startup thread");
     // One pool per bridge run, never a process-global/dylib-lifetime singleton.
@@ -817,6 +816,7 @@ fn run(updates: UpdateSender, commands: Receiver<Command>, internal: Sender<Comm
         commands,
         internal,
         transport::RemoteTransports::default(),
+        in_flight,
     );
 }
 
@@ -825,9 +825,8 @@ fn run_with_transports(
     commands: Receiver<Command>,
     internal: Sender<Command>,
     transports: transport::RemoteTransports,
+    session_refresh_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let session_refresh_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-
     // Per-session workers, keyed by session id.
     let mut workers: HashMap<String, Sender<SessionCommand>> = HashMap::new();
 
@@ -835,7 +834,7 @@ fn run_with_transports(
         match command {
             Command::Shutdown => break,
             Command::RefreshSessions => {
-                refresh_sessions(updates.clone(), false, session_refresh_in_flight.clone())
+                refresh_sessions(updates.clone(), None, session_refresh_in_flight.clone())
             }
             Command::CreateSession {
                 working_dir,
@@ -1206,7 +1205,7 @@ fn create_remote_session(
 
 fn refresh_sessions(
     updates: UpdateSender,
-    include_disk_snapshot: bool,
+    startup: Option<Receiver<()>>,
     in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     let home = jcode_home();
@@ -1220,7 +1219,7 @@ fn refresh_sessions(
     std::thread::Builder::new()
         .name("jcode-bridge-sessions".into())
         .spawn(move || {
-            if include_disk_snapshot {
+            if let Some(ready) = startup {
                 let started = std::time::Instant::now();
                 let mut sessions = merge_persisted_sessions(Vec::new(), home.as_deref());
                 jcode_sdk::enrich_sessions_from_local_swarm_state(&mut sessions);
@@ -1230,7 +1229,10 @@ fn refresh_sessions(
                     started.elapsed().as_secs_f64() * 1_000.0,
                     sessions.len()
                 );
-                let _ = updates.send(Update::Sessions { sessions });
+                if updates.send(Update::Sessions { sessions }).is_err() || ready.recv().is_err() {
+                    in_flight.store(false, std::sync::atomic::Ordering::Release);
+                    return;
+                }
             }
             let started = std::time::Instant::now();
             let api_sessions =
