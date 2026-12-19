@@ -71,6 +71,37 @@ fn failed_turn(panel: &mut Panel, message: &str, cx: &mut Context<Panel>) {
 }
 
 #[gpui::test]
+fn temporary_access_check_offers_resume_not_a_login_or_model_switch(cx: &mut gpui::TestAppContext) {
+    let message =
+        "OpenAI API error 403 Forbidden: Unable to verify model access right now. Please retry.";
+    assert_eq!(recovery_kind(message), RecoveryKind::AccessCheck);
+    assert!(native_error_message(message).contains("model hasn't changed"));
+    assert_eq!(
+        recovery_kind("403 Forbidden: invalid credentials"),
+        RecoveryKind::Auth
+    );
+    let (bridge, commands) = crate::harness::spawn_recording();
+    let (panel, vcx) =
+        cx.add_window_view(|_, cx| Panel::new("access-test".into(), None, None, bridge, cx));
+    panel.update(vcx, |panel, cx| {
+        panel.items.push(Item::User("Original request".into()));
+        failed_turn(panel, message, cx);
+        panel.status = "idle".into();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("recovery-login").is_none());
+    assert!(vcx.debug_bounds("recovery-choose-model").is_none());
+    assert!(commands.try_recv().is_err());
+    let resume = vcx.debug_bounds("recovery-resume").unwrap();
+    vcx.simulate_click(resume.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if !content.contains("Original request"))
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[gpui::test]
 fn recovery_resume_click_sends_one_fresh_continuation_and_preserves_draft(
     cx: &mut gpui::TestAppContext,
 ) {

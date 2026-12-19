@@ -11,6 +11,10 @@ on:
         description: Optional newer CFBundleVersion expected after automatic update and relaunch
         required: false
         default: ""
+      verify_menubar:
+        description: Check menu bar opt-out and recovery on a warm launch (0.8.2 or newer)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,8 +47,14 @@ jobs:
           Jcode.app/Contents/MacOS/jcode --version
       - name: Launch the app bundle
         if: inputs.expected_update_build == ''
+        env:
+          CHECK_MENUBAR: ${{ inputs.verify_menubar }}
         run: |
           set -euo pipefail
+          if [[ "$CHECK_MENUBAR" == true ]]; then
+            export JCODE_RUNTIME_DIR="$RUNNER_TEMP/desktop-runtime" JCODE_NO_MENUBAR=1
+            mkdir -m 700 "$JCODE_RUNTIME_DIR"
+          fi
           JCODE_DESKTOP_STATE="$RUNNER_TEMP/desktop-state.txt" \
             Jcode.app/Contents/MacOS/jcode-desktop >"$RUNNER_TEMP/desktop.log" 2>&1 &
           pid=$!
@@ -56,6 +66,35 @@ jobs:
           fi
           kill "$pid"
           wait "$pid" || true
+          if [[ "$CHECK_MENUBAR" == true ]]; then
+            # Reuse the same daemon without a helper. A live unrelated PID
+            # in the old marker must not prevent the counter from returning.
+            marker="$HOME/.jcode/menubar.pid"
+            socket="$JCODE_RUNTIME_DIR/jcode.sock"
+            test -S "$socket"
+            inode=$(stat -f %i "$socket")
+            test ! -e "$marker"
+            printf '%s' "$$" > "$marker"
+            unset JCODE_NO_MENUBAR
+            Jcode.app/Contents/MacOS/jcode-desktop >"$RUNNER_TEMP/warm.log" 2>&1 &
+            pid=$!
+            trap 'kill "$pid" 2>/dev/null || true' EXIT
+            for attempt in {1..30}; do
+              kill -0 "$pid"
+              helper=$(cat "$marker")
+              if [[ "$helper" =~ ^[0-9]+$ && "$helper" != "$$" ]] &&
+                 lsof -a -p "$helper" "$HOME/.jcode/menubar.lock" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            test "$helper" != "$$"
+            test "$(stat -f %i "$socket")" = "$inode"
+            Jcode.app/Contents/MacOS/jcode --no-update menubar --ensure
+            test "$(cat "$marker")" = "$helper"
+            lsof -a -p "$helper" "$HOME/.jcode/menubar.lock"
+            Jcode.app/Contents/MacOS/jcode --no-update menubar --json
+          fi
       - name: Update an installed older app and relaunch it
         if: inputs.expected_update_build != ''
         env:

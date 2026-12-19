@@ -5,6 +5,7 @@ use gpui::AnyElement;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RecoveryKind {
     Auth,
+    AccessCheck,
     Model,
     Quota,
     Failover,
@@ -16,6 +17,11 @@ fn recovery_kind(message: &str) -> RecoveryKind {
         return RecoveryKind::Failover;
     }
     let message = message.to_ascii_lowercase();
+    if jcode_sdk::turn_retry::model_access_check_failed_lowercase(&message)
+        && jcode_sdk::classify_failure(&message, None) == jcode_sdk::FailureKind::Transient
+    {
+        return RecoveryKind::AccessCheck;
+    }
     if [
         "token refresh failed",
         "refresh token was previously rejected",
@@ -118,6 +124,7 @@ pub(super) fn native_error_message(message: &str) -> String {
         );
     }
     match recovery_kind(message) {
+        RecoveryKind::AccessCheck => "The provider couldn't verify model access. Your model hasn't changed. Try again shortly.",
         RecoveryKind::Auth => "Account authentication failed. Log in again or choose another model.",
         RecoveryKind::Model => "This model is unavailable for the current account. Choose another model.",
         RecoveryKind::Quota => "The provider's usage or rate limit was reached. Choose another model or log in to a different account.",
@@ -323,16 +330,18 @@ impl Panel {
                             }),
                         ))
                     })
-                    .when(kind != RecoveryKind::Other, |el| {
-                        el.child(
-                            action_pill("recovery-choose-model", index, "Choose model").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_recovery_models(cx);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                        )
-                    })
+                    .when(
+                        !matches!(kind, RecoveryKind::Other | RecoveryKind::AccessCheck),
+                        |el| {
+                            el.child(
+                                action_pill("recovery-choose-model", index, "Choose model")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_recovery_models(cx);
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                        },
+                    )
                     .when(
                         matches!(kind, RecoveryKind::Auth | RecoveryKind::Quota),
                         |el| {
