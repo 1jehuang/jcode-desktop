@@ -242,6 +242,7 @@ mod tests {
                 session_id,
                 content,
                 images,
+                ..
             } = command
             {
                 resent = Some((session_id, content, images));

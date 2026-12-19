@@ -152,6 +152,7 @@ impl Panel {
             // A transport loss alone is ambiguous and must preserve them for
             // reconnect reconciliation rather than claiming delivery.
             self.pending_users.clear();
+            self.local_echoes.clear();
         }
         self.pause_queue_for_stop();
         self.sound_events.cancel();
@@ -205,6 +206,9 @@ impl Panel {
     }
 
     pub(crate) fn connection_lost(&mut self, reason: &str, cx: &mut Context<Self>) {
+        // The worker's in-memory queue goes away on UI reload. Hold new input
+        // in the panel snapshot until the replacement connection is ready.
+        self.awaiting_reattach_history = true;
         if self.activity_active() || !self.pending_users.is_empty() {
             self.record_stop(StopNotice {
                 title: "Connection lost. Reconnecting…".into(),

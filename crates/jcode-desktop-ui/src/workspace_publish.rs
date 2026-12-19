@@ -90,6 +90,7 @@ impl Workspace {
         });
         self.bridge.send(Command::Send {
             session_id,
+            client_id: None,
             content: publish::session_prompt(&root),
             images: Vec::new(),
         });

@@ -66,6 +66,9 @@ mod text_document;
 mod snapshot;
 pub use snapshot::TranscriptSnapshot;
 
+#[path = "panel_live_input.rs"]
+mod live_input;
+
 #[path = "panel_background_task.rs"]
 mod background_task;
 
@@ -581,6 +584,9 @@ pub struct Panel {
     pending_history_scroll: Option<(f32, f32)>,
     bridge: Bridge,
     history_loaded: bool,
+    /// A hot-reload cache can contain history from a different bridge. It is
+    /// useful for merging, but cannot authorize sends on this attachment.
+    awaiting_reattach_history: bool,
     reconnect_response: Option<jcode_sdk::HistoryMessage>,
     restored_transcript: bool,
     /// Leading items painted from the persisted session record while the
@@ -597,6 +603,8 @@ pub struct Panel {
     prompt_queue: queue::PromptQueue,
     pending_users: VecDeque<usize>,
     accepted_users: HashMap<usize, Instant>,
+    /// Local previews awaiting ordinary acceptance or a tagged steer pickup.
+    local_echoes: HashMap<String, usize>,
     /// Newly received tool calls, keyed by call id, while their entrance runs.
     arriving_tools: HashMap<String, Instant>,
     /// Item count when each unanchored inline applet first appeared, so an
@@ -896,7 +904,7 @@ impl Panel {
         self.status = "idle".into();
         self.input.update(cx, |input, cx| {
             input.set_submission_enabled(true, cx);
-            input.set_pending_session(!self.history_loaded, cx);
+            input.set_pending_session(!self.history_loaded(), cx);
         });
         self.send_queued_prompts(cx);
         cx.notify();
@@ -909,25 +917,19 @@ impl Panel {
         bridge: Bridge,
         cx: &mut Context<Self>,
     ) -> Self {
-        let send_bridge = bridge.clone();
-        let send_session = session_id.clone();
+        let panel = cx.weak_entity();
         let input = cx.new(|cx| {
-            PromptInput::new(
+            PromptInput::new_with_queue(
                 cx,
                 "Type something…",
-                move |content, images, _window, _app| {
-                    send_bridge.send(Command::Send {
-                        session_id: send_session.clone(),
-                        content,
-                        images,
+                move |content, images, queued, _window, app| {
+                    let _ = panel.update(app, |panel, cx| {
+                        panel.submit_or_queue(content, images, queued, cx);
                     });
                 },
             )
             .with_example_prompts()
         });
-        // Local echo is appended by the workspace when submit fires; simplest
-        // is to observe our own input entity... but the closure above has no
-        // panel access. Instead the workspace routes sends through the panel.
         let display_title = title
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| short_id(&session_id));
@@ -1060,6 +1062,7 @@ impl Panel {
             preview_state: None,
             demo: false,
             history_loaded: false,
+            awaiting_reattach_history: false,
             reconnect_response: None,
             restored_transcript: false,
             provisional_items: 0,
@@ -1070,6 +1073,7 @@ impl Panel {
             prompt_queue: queue::PromptQueue::default(),
             pending_users: VecDeque::new(),
             accepted_users: HashMap::new(),
+            local_echoes: HashMap::new(),
             arriving_tools: HashMap::new(),
             applet_positions: HashMap::new(),
             applet_selection: cx.new(TextSelection::new),
@@ -1902,9 +1906,7 @@ impl Panel {
                         // A draft has no runtime identity yet. The editor
                         // retains slash commands while ordinary prompts queue.
                         if let Some(panel) = weak.upgrade()
-                            && (panel.read(app).is_pending_session()
-                                || (panel.read(app).prompt_queue.waiting_for_connection
-                                    && !panel.read(app).history_loaded))
+                            && panel.read(app).is_pending_session()
                         {
                             panel.update(app, |this, cx| {
                                 this.submit_or_queue(content, images, queued, cx);
@@ -2481,15 +2483,7 @@ impl Panel {
         if self.is_side_document() || self.preview_state.is_some() {
             return;
         }
-        self.bridge.send(Command::Send {
-            session_id: self.session_id.clone(),
-            content: prompt.to_string(),
-            images: Vec::new(),
-        });
-        let index = self.items.len();
-        self.items.push(Item::User(prompt.to_string()));
-        self.pending_users.push_back(index);
-        crate::sounds::play(crate::sounds::Cue::Sent, cx);
+        self.submit_or_queue(prompt.to_string(), Vec::new(), false, cx);
     }
 
     /// Convert protocol history into transcript items. Shared by the
@@ -2670,21 +2664,13 @@ impl Panel {
             return true;
         }
         self.items.drain(..count);
-        self.pending_users = self
-            .pending_users
-            .drain(..)
-            .filter_map(|index| index.checked_sub(count))
-            .collect();
-        self.accepted_users = std::mem::take(&mut self.accepted_users)
-            .into_iter()
-            .filter_map(|(index, at)| Some((index.checked_sub(count)?, at)))
-            .collect();
+        self.remap_prompt_rows(|index| index.checked_sub(count));
         self.expanded_prompts.clear();
         false
     }
 
     pub(crate) fn history_loaded(&self) -> bool {
-        self.history_loaded
+        self.history_loaded && !self.awaiting_reattach_history
     }
 
     pub fn load_history(
@@ -2696,6 +2682,7 @@ impl Panel {
         if self.is_side_document() {
             return;
         }
+        self.awaiting_reattach_history = false;
         self.transcript_measurements.dirty = true;
         if self.restored_transcript {
             self.hydrate_restored_prefix(&messages);
@@ -2739,23 +2726,19 @@ impl Panel {
             cx.notify();
             return;
         }
-        // History goes first; anything echoed locally before it arrived is
-        // appended, minus the duplicate the server already knows about.
+        // Only the boundary can overlap a preexisting, nonpending echo. Keep
+        // the local row so all its attachments and acknowledgement indices
+        // move together. Equal text alone never consumes a pending send.
         let mut existing = std::mem::take(&mut self.items);
-        existing.retain(|item| match item {
-            Item::User(text) => !matches!(items.last(), Some(Item::User(last)) if last == text),
-            _ => true,
-        });
+        if !self.pending_users.contains(&0)
+            && let (Some(Item::User(last)), Some(Item::User(first))) =
+                (items.last(), existing.first())
+            && last == first
+        {
+            items.pop();
+        }
         let history_len = items.len();
-        self.pending_users = self
-            .pending_users
-            .drain(..)
-            .map(|index| index + history_len)
-            .collect();
-        self.accepted_users = std::mem::take(&mut self.accepted_users)
-            .into_iter()
-            .map(|(index, at)| (index + history_len, at))
-            .collect();
+        self.remap_prompt_rows(|index| Some(index + history_len));
         items.append(&mut existing);
         self.image_pane_selected = None;
         *self.items = items;
@@ -2834,6 +2817,7 @@ impl Panel {
                 | ApiEvent::ReasoningDelta { .. }
                 | ApiEvent::ToolStart { .. }
                 | ApiEvent::MessageAccepted { .. }
+                | ApiEvent::PeerUserMessage { .. }
                 | ApiEvent::Error { .. }
                 | ApiEvent::TurnStopped { .. }
         ) {
@@ -2881,7 +2865,32 @@ impl Panel {
                 self.apply_special_command_artifacts(&output, cx);
                 self.stick_to_bottom = true;
             }
+            ApiEvent::PeerUserMessage { content, .. } => {
+                // Already submitted by another attachment. Never enqueue,
+                // acknowledge a local draft, or send the prompt back.
+                self.receive_live_input(content, &[]);
+            }
+            ApiEvent::SoftInterruptInjected {
+                content,
+                client_ids,
+                display_role,
+                ..
+            } => {
+                // Even a machine-only injection separates two answers. Only
+                // confirmed human input has a visible prompt and local echo.
+                if jcode_sdk::api::transcript::confirms_input(display_role.as_deref())
+                    && let Some(text) = content.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    self.receive_live_input(text, client_ids);
+                } else {
+                    self.flush_reasoning();
+                    self.flush_streaming();
+                }
+            }
             ApiEvent::MessageAccepted { .. } => {
+                if let Some(first) = self.pending_users.front() {
+                    self.local_echoes.retain(|_, row| row != first);
+                }
                 acknowledge_next(
                     &mut self.pending_users,
                     &mut self.accepted_users,
@@ -3000,7 +3009,15 @@ impl Panel {
                     self.insert_rendered_image(image);
                 }
             }
-            ApiEvent::TurnDone { .. } => {
+            ApiEvent::TurnDone {
+                pending_soft_interrupts,
+                ..
+            } => {
+                // Older bridges acknowledge submission without a pickup ID.
+                if pending_soft_interrupts.unwrap_or_default() == 0 {
+                    self.local_echoes
+                        .retain(|_, row| self.pending_users.contains(row));
+                }
                 self.reconcile_reconnect_response();
                 self.finish_response();
             }
@@ -3261,20 +3278,7 @@ impl Panel {
             self.flush_streaming();
             self.items.len()
         });
-        for index in &mut self.pending_users {
-            if *index >= insertion {
-                *index += 1;
-            }
-        }
-        self.accepted_users = std::mem::take(&mut self.accepted_users)
-            .into_iter()
-            .map(|(index, at)| (index + usize::from(index >= insertion), at))
-            .collect();
-        if let Some(selected) = &mut self.image_pane_selected {
-            if *selected >= insertion {
-                *selected += 1;
-            }
-        }
+        self.remap_prompt_rows(|index| Some(index + usize::from(index >= insertion)));
         self.items.insert(
             insertion,
             Item::Image(TranscriptImage::from_rendered(image)),
@@ -5073,7 +5077,11 @@ impl Render for Panel {
                             div()
                                 .text_size(px(22.0))
                                 .text_color(Theme::global().TEXT)
-                                .child("What would you like to work on?"),
+                                .child(if self.status.starts_with("lost:") {
+                                    "Waiting to reconnect to this session…"
+                                } else {
+                                    "What would you like to work on?"
+                                }),
                         )
                         .child(
                             div()
@@ -9149,6 +9157,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn peer_prompt_is_a_user_row_not_an_ack_or_another_send(cx: &mut gpui::TestAppContext) {
+        let (bridge, commands) = crate::harness::spawn_recording();
+        let (panel, vcx) =
+            cx.add_window_view(|_, cx| Panel::new("session-a".into(), None, None, bridge, cx));
+        panel.update(vcx, |panel, cx| {
+            panel.load_history(Vec::new(), Vec::new(), cx);
+            panel.items.push(Item::User("local".into()));
+            panel.pending_users.push_back(0);
+            panel.apply(
+                &ApiEvent::PeerUserMessage {
+                    session_id: "session-a".into(),
+                    content: "terminal question".into(),
+                },
+                cx,
+            );
+            assert!(panel.activity_active());
+            assert_eq!(panel.pending_users, [0]);
+            assert!(panel.accepted_users.is_empty());
+            panel.apply(
+                &ApiEvent::TextDelta {
+                    message_id: None,
+                    session_id: "session-a".into(),
+                    text: "answer".into(),
+                },
+                cx,
+            );
+            assert!(
+                matches!(panel.items.last(), Some(Item::User(text)) if text == "terminal question")
+            );
+            assert_eq!(panel.streaming_text, "answer");
+        });
+        vcx.run_until_parked();
+        assert!(
+            !commands
+                .try_iter()
+                .any(|command| matches!(command, Command::Send { .. }))
+        );
+    }
+
+    #[gpui::test]
     fn keyboard_submission_reaches_the_bridge_and_streamed_text_paints(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -9170,11 +9218,12 @@ mod tests {
         });
         vcx.run_until_parked();
 
+        panel.update(vcx, Panel::test_load_empty_history);
         vcx.simulate_input("hello jcode");
         vcx.simulate_keystrokes("enter");
         assert!(matches!(
             commands.recv_timeout(std::time::Duration::from_millis(100)),
-            Ok(Command::Send { session_id, content, images })
+            Ok(Command::Send { session_id, content, images, .. })
                 if session_id == "session-a" && content == "hello jcode" && images.is_empty()
         ));
 

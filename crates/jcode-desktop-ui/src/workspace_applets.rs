@@ -332,6 +332,7 @@ impl Workspace {
                         }),
                         None if !session_id.is_empty() => self.bridge.send(Command::Send {
                             session_id,
+                            client_id: None,
                             content: prompt,
                             images: Vec::new(),
                         }),

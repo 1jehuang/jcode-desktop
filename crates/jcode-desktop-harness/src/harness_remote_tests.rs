@@ -50,7 +50,15 @@ impl Server {
         Self::with_history_failures(0)
     }
 
-    fn with_history_failures(mut history_failures: usize) -> (JcodeClient, Self) {
+    fn with_history_failures(history_failures: usize) -> (JcodeClient, Self) {
+        Self::with_bootstrap(history_failures, Vec::new(), Vec::new())
+    }
+
+    fn with_bootstrap(
+        mut history_failures: usize,
+        preceding: Vec<ApiEvent>,
+        messages: Vec<jcode_sdk::HistoryMessage>,
+    ) -> (JcodeClient, Self) {
         let (socket, server) = UnixStream::pair().unwrap();
         let mut reader = BufReader::new(server.try_clone().unwrap());
         let writer = Arc::new(Mutex::new(server));
@@ -77,11 +85,20 @@ impl Server {
                             message: "History is temporarily unavailable".into(),
                         }
                     }
-                    ApiRequest::GetHistory { .. } => ApiEvent::History {
-                        session_id: "same-id".into(),
-                        messages: vec![],
-                        images: vec![],
-                    },
+                    ApiRequest::GetHistory { .. } => {
+                        for event in &preceding {
+                            write_frame(
+                                &mut *reply_writer.lock().unwrap(),
+                                &ServerFrame::event(event.clone()),
+                            )
+                            .unwrap();
+                        }
+                        ApiEvent::History {
+                            session_id: "same-id".into(),
+                            messages: messages.clone(),
+                            images: vec![],
+                        }
+                    }
                     ApiRequest::GetRuntimeInfo { .. } => ApiEvent::RuntimeInfo {
                         session_id: "same-id".into(),
                         provider: None,
@@ -208,6 +225,7 @@ fn remote_worker_routes_every_native_operation_and_namespaces_outputs() {
 
     commands
         .send(SessionCommand::Send {
+            client_id: None,
             content: "remote prompt".into(),
             images: vec![("image/png".into(), "bytes".into())],
         })
@@ -222,13 +240,42 @@ fn remote_worker_routes_every_native_operation_and_namespaces_outputs() {
     });
     commands
         .send(SessionCommand::Send {
+            client_id: Some("panel-steer".into()),
             content: "steering".into(),
             images: vec![],
         })
         .unwrap();
     assert!(
-        matches!(server.next(), ApiRequest::SoftInterrupt { session_id, urgent: true, .. } if session_id == "same-id")
+        matches!(server.next(), ApiRequest::SoftInterrupt { session_id, urgent: true, client_id: Some(id), .. }
+            if session_id == "same-id" && id == "panel-steer")
     );
+    wait_update(&updates, |u| {
+        matches!(u, Update::MessageSubmitted {
+        session_id, steering_id: Some(id),
+    } if session_id == &ui_id && id == "panel-steer")
+    });
+    for id in ["another", "same-id"] {
+        server.event(ApiEvent::SoftInterruptInjected {
+            session_id: id.into(),
+            content: Some(id.into()),
+            point: "B".into(),
+            client_ids: vec![],
+            tools_skipped: None,
+            display_role: None,
+        });
+    }
+    let injection = wait_update(&updates, |u| {
+        matches!(
+            u,
+            Update::Event {
+                event: ApiEvent::SoftInterruptInjected { .. },
+                ..
+            }
+        )
+    });
+    assert!(matches!(injection, Update::Event { session_id,
+        event: ApiEvent::SoftInterruptInjected { session_id: inner, content: Some(text), .. }
+    } if session_id == ui_id && inner == ui_id && text == "same-id"));
 
     commands
         .send(SessionCommand::RuntimeCommand(
@@ -685,6 +732,7 @@ fn set_model_during_active_turn_defers_until_turn_done_without_blocking_stream()
     // Start a turn.
     commands
         .send(SessionCommand::Send {
+            client_id: None,
             content: "hello".into(),
             images: vec![],
         })

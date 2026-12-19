@@ -26,11 +26,14 @@ impl Panel {
             // the transcript, but do not leave it pending forever or block the
             // next explicitly resumed follow-up behind a stale acknowledgement.
             self.pending_users.clear();
+            self.local_echoes.clear();
         }
         let status = match event {
             ApiEvent::MessageAccepted { .. }
-                if !self.activity_active() || is_retry_phase(&self.connection_phase) =>
-            {
+            | ApiEvent::PeerUserMessage { .. }
+            | ApiEvent::SoftInterruptInjected {
+                content: Some(_), ..
+            } if !self.activity_active() || is_retry_phase(&self.connection_phase) => {
                 Some("running")
             }
             ApiEvent::ConnectionPhase { phase, .. } if !self.activity_active() => {
@@ -214,6 +217,7 @@ mod tests {
                 )
             });
             panel.update(cx, |panel, cx| {
+                panel.test_load_empty_history(cx);
                 panel.submit_or_queue("Keep my prompt".into(), vec![], false, cx);
                 assert_eq!(panel.pending_users.len(), 1);
                 panel.apply(&event(terminal), cx);
@@ -237,6 +241,7 @@ mod tests {
             )
         });
         panel.update(cx, |panel, cx| {
+            panel.test_load_empty_history(cx);
             panel.submit_or_queue("Possibly delivered".into(), vec![], false, cx);
             panel.connection_lost("connection reset", cx);
             assert_eq!(panel.pending_users.len(), 1);

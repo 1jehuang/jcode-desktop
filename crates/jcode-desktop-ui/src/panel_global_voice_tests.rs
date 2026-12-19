@@ -6,6 +6,7 @@ fn global_voice_sends_transcript_and_pill_says_so(cx: &mut gpui::TestAppContext)
     let (bridge, commands) = crate::harness::spawn_recording();
     let panel = cx.new(|cx| Panel::new("global-voice".into(), None, None, bridge, cx));
     panel.update(cx, |panel, cx| {
+        panel.test_load_empty_history(cx);
         panel.input.update(cx, |input, cx| {
             input.set_content("keep my draft".into(), cx)
         });
@@ -21,10 +22,30 @@ fn global_voice_sends_transcript_and_pill_says_so(cx: &mut gpui::TestAppContext)
                 |item| matches!(item, Item::User(text) if text == &tag::wrap("note this down"))
             )
         );
-        let _ = commands;
+        assert!(matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if content == tag::wrap("note this down")));
         let pill = panel.global_voice_snapshot(&attempt).unwrap();
         assert_eq!(pill.title, "Sent to agent");
         assert!(pill.decided);
+    });
+}
+
+#[gpui::test]
+fn voice_waiting_for_attach_reports_queued_and_submits_once(cx: &mut gpui::TestAppContext) {
+    let (bridge, commands) = crate::harness::spawn_recording();
+    let panel = cx.new(|cx| Panel::new("global-voice".into(), None, None, bridge, cx));
+    panel.update(cx, |panel, cx| {
+        panel.prepare_voice_attempt(true);
+        panel.voice.global_capture = true;
+        panel.voice.phase = Phase::Transcribing;
+        let attempt = panel.voice.canceled.clone();
+        panel.finish_global_voice_text(&attempt, "save this".into(), None, true, cx);
+        let pill = panel.global_voice_snapshot(&attempt).unwrap();
+        assert_eq!(pill.title, "Queued until connected");
+        assert!(commands.try_recv().is_err());
+        panel.test_load_empty_history(cx);
+        panel.test_load_empty_history(cx);
+        assert!(matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if content == tag::wrap("save this")));
+        assert!(commands.try_recv().is_err());
     });
 }
 

@@ -1,4 +1,5 @@
-//! Prompts explicitly queued by Ctrl+Enter wait for the current turn to finish.
+//! Keep unsent prompts in the panel snapshot until attachment is ready. Prompts
+//! explicitly queued by Ctrl+Enter also wait for the current turn to finish.
 use super::*;
 
 #[path = "panel_auto_poke.rs"]
@@ -31,6 +32,10 @@ impl Panel {
         !self.prompt_queue.prompts.is_empty()
     }
 
+    fn prompt_session_ready(&self) -> bool {
+        !self.is_pending_session() && self.history_loaded()
+    }
+
     pub(super) fn pause_queue_for_stop(&mut self) {
         self.prompt_queue.paused = true;
         self.prompt_queue.resume_after_retry = false;
@@ -47,6 +52,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> String {
         let mut pending_indices: Vec<usize> = self.pending_users.drain(..).collect();
+        self.local_echoes.clear();
         pending_indices.sort_unstable();
         pending_indices.dedup();
         let pending_set: HashSet<usize> = pending_indices.iter().copied().collect();
@@ -138,11 +144,12 @@ impl Panel {
         queued: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.is_pending_session()
+        let waiting_for_history = !self.prompt_session_ready();
+        if waiting_for_history
             || self.prompt_queue.waiting_for_connection
             || (queued && (self.activity_active() || !self.pending_users.is_empty()))
         {
-            self.prompt_queue.waiting_for_connection |= self.is_pending_session();
+            self.prompt_queue.waiting_for_connection |= waiting_for_history;
             self.prompt_queue
                 .prompts
                 .push(QueuedPrompt { content, images });
@@ -171,8 +178,13 @@ impl Panel {
         images: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) {
+        // An explicit new user boundary supersedes any unconfirmed answer
+        // from the previous attachment. It must not land under the new echo.
+        self.reconnect_response = None;
+        let client_id = jcode_base::id::new_id("desktop");
         self.bridge.send(Command::Send {
             session_id: self.session_id.clone(),
+            client_id: Some(client_id.clone()),
             content: content.clone(),
             images: images.clone(),
         });
@@ -193,6 +205,7 @@ impl Panel {
             }),
         );
         self.pending_users.push_back(index);
+        self.local_echoes.insert(client_id, index);
         crate::sounds::play(crate::sounds::Cue::Sent, cx);
         self.stick_to_bottom = true;
         self.transcript_list.scroll_to_end();
@@ -253,10 +266,11 @@ impl Panel {
     }
 
     pub(super) fn send_queued_prompts(&mut self, cx: &mut Context<Self>) {
+        if !self.prompt_session_ready() {
+            return;
+        }
         if self.prompt_queue.prompts.is_empty() {
-            if !self.is_pending_session() && self.history_loaded {
-                self.prompt_queue.waiting_for_connection = false;
-            }
+            self.prompt_queue.waiting_for_connection = false;
             return;
         }
         if self.prompt_queue.paused
@@ -264,10 +278,21 @@ impl Panel {
                 || (self.prompt_queue.waiting_for_connection && self.status == "connected"))
             || self.activity_active()
             || !self.pending_users.is_empty()
-            || self.is_pending_session()
-            || !self.history_loaded
         {
             return;
+        }
+        if let Some(response) = &self.reconnect_response {
+            // Wait for idle to settle a missed answer before the new echo.
+            // Identical, already settled history needs no extra idle event.
+            let last = self
+                .items
+                .iter()
+                .rev()
+                .find(|item| matches!(item, Item::User(_) | Item::Assistant(_)));
+            if !matches!(last, Some(Item::Assistant(text)) if *text == response.content) {
+                return;
+            }
+            self.reconcile_reconnect_response();
         }
         // Match the TUI: combine waiting prompts into one follow-up turn, in
         // order, retaining every attachment. Draining atomically also makes a
@@ -287,7 +312,7 @@ impl Panel {
     /// Send one queued prompt immediately. During an active turn the harness
     /// delivers it as an urgent steer rather than waiting for the turn to end.
     pub(super) fn send_queued_prompt_now(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.prompt_queue.prompts.len() || self.is_pending_session() {
+        if index >= self.prompt_queue.prompts.len() || !self.prompt_session_ready() {
             return;
         }
         let prompt = self.prompt_queue.prompts.remove(index);
@@ -326,7 +351,7 @@ impl Panel {
             .transcript_derived
             .as_ref()
             .map_or(0, |derived| derived.prompt_rows.len());
-        let connecting = self.is_pending_session() || self.prompt_queue.waiting_for_connection;
+        let connecting = !self.prompt_session_ready() || self.prompt_queue.waiting_for_connection;
         Some(
             div()
                 .id("prompt-queue")

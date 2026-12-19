@@ -100,6 +100,9 @@ pub enum Update {
     },
     /// The runtime is up and reachable.
     Connected,
+    /// An older TUI supplied only the ID. Preserve its resolved endpoint in
+    /// this window's reload snapshot, even if that TUI later exits.
+    SessionSocket(PathBuf),
     /// The initial session list, fetched in the background.
     Sessions {
         sessions: Vec<SessionInfo>,
@@ -129,11 +132,14 @@ pub enum Update {
     /// Sending a message failed before the harness accepted it.
     SendFailed {
         session_id: String,
+        client_id: Option<String>,
         reason: String,
     },
-    /// The runtime accepted a submitted prompt on this session connection.
+    /// Ordinary prompts still await MessageAccepted. A steer is acknowledged
+    /// by its synchronous reply, possibly before an earlier ordinary send.
     MessageSubmitted {
         session_id: String,
+        steering_id: Option<String>,
     },
     CommandFailed {
         session_id: String,
@@ -221,6 +227,8 @@ pub enum Command {
     },
     Send {
         session_id: String,
+        /// Correlates an optimistic transcript row, including busy retries.
+        client_id: Option<String>,
         content: String,
         images: Vec<(String, String)>,
     },
@@ -312,6 +320,7 @@ enum SessionCommand {
     AckTodoFollowUp(jcode_sdk::todo::TodoEffects),
     AuthChanged(String),
     Send {
+        client_id: Option<String>,
         content: String,
         images: Vec<(String, String)>,
     },
@@ -576,6 +585,12 @@ impl Drop for UpdateReceiver {
 
 /// Spawn the bridge. Returns immediately; connection happens on the thread.
 pub fn spawn() -> Bridge {
+    spawn_for_session(None, None)
+}
+
+/// Open a window with a session-scoped daemon override. The single-panel host
+/// can have several windows launched by TUIs on different private sockets.
+pub fn spawn_for_session(requested: Option<String>, socket: Option<PathBuf>) -> Bridge {
     if screenshot_mode() {
         return spawn_inert();
     }
@@ -586,7 +601,14 @@ pub fn spawn() -> Bridge {
         .name("jcode-bridge".into())
         .spawn({
             let command_tx = command_tx.clone();
-            move || run(update_tx, command_rx, command_tx)
+            move || {
+                let resolve_socket = socket.is_none();
+                let transports = SessionTransports::for_launch(requested, socket);
+                if resolve_socket && let Some((_, path)) = &transports.live {
+                    let _ = update_tx.send(Update::SessionSocket(path.clone()));
+                }
+                run(update_tx, command_rx, command_tx, transports)
+            }
         })
         .expect("spawn bridge thread");
 
@@ -633,17 +655,65 @@ pub fn spawn_recording() -> (Bridge, Receiver<Command>) {
     )
 }
 
-fn connect(client_name: &str) -> jcode_sdk::Result<JcodeClient> {
-    let attempt = || {
-        JcodeClient::connect(ConnectOptions {
-            client_name: format!("jcode-desktop-{client_name}/{}", crate::client_version()),
-            supports_inline_html: client_name == "panel" && crate::supports_inline_html(),
-            ensure_runtime: false,
-            // Temporarily disabled until inline tool responses have broader testing.
-            supports_user_response: false,
+fn local_options(client_name: &str) -> ConnectOptions {
+    ConnectOptions {
+        client_name: format!("jcode-desktop-{client_name}/{}", crate::client_version()),
+        supports_inline_html: client_name == "panel" && crate::supports_inline_html(),
+        ensure_runtime: false,
+        // Temporarily disabled until inline tool responses have broader testing.
+        supports_user_response: false,
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, Default)]
+struct SessionTransports {
+    remote: transport::RemoteTransports,
+    live: Option<(String, PathBuf)>,
+}
+
+impl SessionTransports {
+    fn for_launch(requested: Option<String>, socket: Option<PathBuf>) -> Self {
+        let live = requested
+            .filter(|id| !remote::is_remote(id))
+            .and_then(|id| {
+                // Older /desktop launches only passed the ID. Resolve the live TUI
+                // registration once, never reselect an owner during reconnects.
+                let socket =
+                    socket.or_else(|| jcode_base::client_focus::socket_for_session(&id))?;
+                Some((id, socket))
+            });
+        Self {
+            live,
             ..Default::default()
-        })
-    };
+        }
+    }
+
+    fn socket_for(&self, id: &str) -> Option<&Path> {
+        self.live
+            .as_ref()
+            .filter(|(target, _)| target == id)
+            .map(|(_, path)| path.as_path())
+    }
+
+    fn connect_local(&self, id: &str, client_name: &str) -> jcode_sdk::Result<JcodeClient> {
+        let Some(socket) = self.socket_for(id) else {
+            return connect(client_name);
+        };
+        if !socket.has_root() {
+            return Err(jcode_sdk::Error::new(
+                jcode_sdk::ErrorKind::InvalidOption,
+                "Expected an absolute session socket path",
+            ));
+        }
+        // In particular, do not revive or fall back to the shared runtime.
+        // It could restore the same ID from disk into a second live agent.
+        JcodeClient::connect_to_daemon(socket, local_options(client_name))
+    }
+}
+
+fn connect(client_name: &str) -> jcode_sdk::Result<JcodeClient> {
+    let attempt = || JcodeClient::connect(local_options(client_name));
     let result = match attempt() {
         Err(error) if error.kind == jcode_sdk::ErrorKind::ConnectFailed => {
             // The runtime was started once at bridge startup. If the harness
@@ -795,7 +865,12 @@ fn start_local_runtime(updates: UpdateSender, ready: Sender<()>) {
     let _ = updates.send(Update::Connected);
 }
 
-fn run(updates: UpdateSender, commands: Receiver<Command>, internal: Sender<Command>) {
+fn run(
+    updates: UpdateSender,
+    commands: Receiver<Command>,
+    internal: Sender<Command>,
+    transports: SessionTransports,
+) {
     // An update can leave the new companion waiting for the old daemon. Read
     // history immediately, but keep disk, API and periodic replies in order.
     let (ready, wait_for_runtime) = channel();
@@ -811,20 +886,14 @@ fn run(updates: UpdateSender, commands: Receiver<Command>, internal: Sender<Comm
         })
         .expect("spawn local startup thread");
     // One pool per bridge run, never a process-global/dylib-lifetime singleton.
-    run_with_transports(
-        updates,
-        commands,
-        internal,
-        transport::RemoteTransports::default(),
-        in_flight,
-    );
+    run_with_transports(updates, commands, internal, transports, in_flight);
 }
 
 fn run_with_transports(
     updates: UpdateSender,
     commands: Receiver<Command>,
     internal: Sender<Command>,
-    transports: transport::RemoteTransports,
+    transports: SessionTransports,
     session_refresh_in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     // Per-session workers, keyed by session id.
@@ -909,14 +978,16 @@ fn run_with_transports(
                             updates,
                             internal,
                             move |host| {
-                                transports.connect_with_progress(host, &mut |message| {
-                                    let _ = progress_updates.send(Update::RemoteStatus {
-                                        host: progress_host.clone(),
-                                        message: message.to_owned(),
-                                        request_id: progress_request.clone(),
-                                        failed: false,
-                                    });
-                                })
+                                transports
+                                    .remote
+                                    .connect_with_progress(host, &mut |message| {
+                                        let _ = progress_updates.send(Update::RemoteStatus {
+                                            host: progress_host.clone(),
+                                            message: message.to_owned(),
+                                            request_id: progress_request.clone(),
+                                            failed: false,
+                                        });
+                                    })
                             },
                         );
                     })
@@ -936,6 +1007,7 @@ fn run_with_transports(
                     &transports,
                 );
                 let _ = worker.send(SessionCommand::Send {
+                    client_id: None,
                     content: prompt,
                     images: vec![],
                 });
@@ -978,10 +1050,15 @@ fn run_with_transports(
             }
             Command::Send {
                 session_id,
+                client_id,
                 content,
                 images,
             } => {
-                let command = SessionCommand::Send { content, images };
+                let command = SessionCommand::Send {
+                    client_id,
+                    content,
+                    images,
+                };
                 send_to_session_worker(&mut workers, session_id, command, |session_id| {
                     spawn_session_worker(session_id, &updates, &transports)
                 });
@@ -1808,7 +1885,7 @@ fn ensure_session_worker(
     workers: &mut HashMap<String, Sender<SessionCommand>>,
     session_id: String,
     updates: &UpdateSender,
-    transports: &transport::RemoteTransports,
+    transports: &SessionTransports,
 ) -> Sender<SessionCommand> {
     if let Some(worker) = workers.get(&session_id) {
         return worker.clone();
@@ -1821,7 +1898,7 @@ fn ensure_session_worker(
 fn spawn_session_worker(
     session_id: String,
     updates: &UpdateSender,
-    transports: &transport::RemoteTransports,
+    transports: &SessionTransports,
 ) -> Sender<SessionCommand> {
     let (tx, rx) = channel::<SessionCommand>();
     let updates = updates.clone();
@@ -1837,7 +1914,7 @@ fn spawn_attached_session_worker(
     session_id: String,
     client: JcodeClient,
     updates: &UpdateSender,
-    transports: &transport::RemoteTransports,
+    transports: &SessionTransports,
 ) -> Sender<SessionCommand> {
     let (tx, rx) = channel::<SessionCommand>();
     let updates = updates.clone();
@@ -1905,7 +1982,7 @@ fn session_worker(
         commands,
         updates,
         initial_client,
-        transport::RemoteTransports::default(),
+        SessionTransports::default(),
     );
 }
 
@@ -1916,13 +1993,13 @@ fn set_saved_detached(
     session_id: String,
     saved: bool,
     updates: UpdateSender,
-    transports: transport::RemoteTransports,
+    transports: SessionTransports,
 ) {
     let result = (|| -> Result<(), String> {
         let address = remote::SessionAddress::parse(&session_id)?;
         let client = match &address.host {
-            Some(host) => transports.connect(host),
-            None => connect("pin"),
+            Some(host) => transports.remote.connect(host),
+            None => transports.connect_local(&address.session_id, "pin"),
         }
         .map_err(|error| error.to_string())?;
         let real_id = address.session_id.as_str();
@@ -1954,7 +2031,7 @@ fn session_worker_with_transports(
     commands: Receiver<SessionCommand>,
     updates: UpdateSender,
     initial_client: Option<JcodeClient>,
-    transports: transport::RemoteTransports,
+    transports: SessionTransports,
 ) {
     // Keep the shared master alive across this worker's API reconnect, but
     // never after the worker stops. Adoption preserves the creator's owner.
@@ -1962,10 +2039,16 @@ fn session_worker_with_transports(
     let mut transport_lease = initial_client
         .as_ref()
         .and_then(JcodeClient::shared_ssh_transport);
-    session_worker_with_connector(session_id, commands, updates, initial_client, |address| {
-        match &address.host {
+    let pinned = transports.socket_for(&session_id).is_some();
+    session_worker_loop(
+        session_id,
+        commands,
+        updates,
+        initial_client,
+        pinned,
+        |address| match &address.host {
             Some(host) => {
-                let result = transports.connect(host);
+                let result = transports.remote.connect(host);
                 #[cfg(unix)]
                 {
                     transport_lease = result
@@ -1975,9 +2058,9 @@ fn session_worker_with_transports(
                 }
                 result
             }
-            None => connect("panel"),
-        }
-    });
+            None => transports.connect_local(&address.session_id, "panel"),
+        },
+    );
 }
 
 /// Longest wait between reconnect attempts for a session that keeps failing.
@@ -2010,11 +2093,30 @@ fn should_log_reconnect(failed_attempts: u32) -> bool {
     failed_attempts < 3 || failed_attempts.is_power_of_two()
 }
 
+#[cfg(test)]
 fn session_worker_with_connector(
     session_id: String,
     commands: Receiver<SessionCommand>,
     updates: UpdateSender,
+    initial_client: Option<JcodeClient>,
+    connector: impl FnMut(&remote::SessionAddress) -> jcode_sdk::Result<JcodeClient>,
+) {
+    session_worker_loop(
+        session_id,
+        commands,
+        updates,
+        initial_client,
+        false,
+        connector,
+    )
+}
+
+fn session_worker_loop(
+    session_id: String,
+    commands: Receiver<SessionCommand>,
+    updates: UpdateSender,
     mut initial_client: Option<JcodeClient>,
+    pinned: bool,
     mut connector: impl FnMut(&remote::SessionAddress) -> jcode_sdk::Result<JcodeClient>,
 ) {
     let lost = |reason: String| {
@@ -2087,7 +2189,9 @@ fn session_worker_with_connector(
             if disconnect::report_protocol_failure(&error, &session_id, &updates) {
                 return;
             }
-            if is_unknown_session(&error) {
+            // A live handoff must wait for its exact target. A replacement
+            // would silently send queued user input into a different chat.
+            if !pinned && is_unknown_session(&error) {
                 eprintln!(
                     "jcode desktop: session {session_id} missing on runtime ({error}); requesting replacement"
                 );
@@ -2136,7 +2240,7 @@ fn session_worker_with_connector(
         });
 
         let mut history = history::HistoryRecovery::default();
-        history.load(&client, real_id, &session_id, &updates);
+        history.load(&client, &events, real_id, &session_id, &updates);
 
         // Identity for the panel's status footer: which model and provider are
         // serving this session, and through which credential route. Delivered
@@ -2158,7 +2262,9 @@ fn session_worker_with_connector(
         }
 
         loop {
-            loop {
+            // Establish activity and retry state from the bounded bootstrap
+            // batch before dispatching queued input to a possibly busy turn.
+            while !history.has_buffered() {
                 let command = match next_worker_command(&commands, &mut pending) {
                     WorkerCommand::Command(command) => command,
                     WorkerCommand::Idle => break,
@@ -2211,7 +2317,11 @@ fn session_worker_with_connector(
                             });
                         }
                     }
-                    SessionCommand::Send { content, images } => {
+                    SessionCommand::Send {
+                        client_id,
+                        content,
+                        images,
+                    } => {
                         recovery.supersede();
                         // New input starts its own request and retry budget.
                         if turn_retry.user_sent() == jcode_sdk::RetryDecision::Cancelled {
@@ -2223,7 +2333,13 @@ fn session_worker_with_connector(
                         // idle event must not let another send overwrite it.
                         let steering = turn_active || !unaccepted_sends.is_empty();
                         let result = if steering {
-                            client.soft_interrupt_with_images(real_id, &content, images, true)
+                            client.soft_interrupt_with_id(
+                                real_id,
+                                &content,
+                                images,
+                                true,
+                                client_id.as_deref(),
+                            )
                         } else {
                             // Collection instructions ride along hidden on every
                             // new turn, read fresh so edits apply immediately.
@@ -2246,6 +2362,7 @@ fn session_worker_with_connector(
                             if queue_wrong_session_retry(
                                 &error.to_string(),
                                 &mut pending,
+                                client_id.clone(),
                                 retry_content.clone(),
                                 retry_images.clone(),
                             ) {
@@ -2258,6 +2375,7 @@ fn session_worker_with_connector(
                                 // and replays the prompt; if truly gone, attach emits
                                 // SessionMissing so the panel heals in place.
                                 pending.push_front(SessionCommand::Send {
+                                    client_id,
                                     content: retry_content,
                                     images: retry_images,
                                 });
@@ -2265,6 +2383,7 @@ fn session_worker_with_connector(
                             }
                             let _ = updates.send(Update::SendFailed {
                                 session_id: session_id.clone(),
+                                client_id,
                                 reason: error.to_string(),
                             });
                         } else {
@@ -2274,12 +2393,14 @@ fn session_worker_with_connector(
                             // when a later ordinary send gets rejected.
                             if !steering {
                                 unaccepted_sends.push_back(SessionCommand::Send {
+                                    client_id: client_id.clone(),
                                     content: retry_content,
                                     images: retry_images,
                                 });
                             }
                             let _ = updates.send(Update::MessageSubmitted {
                                 session_id: session_id.clone(),
+                                steering_id: if steering { client_id } else { None },
                             });
                             // Mark active immediately instead of waiting for a
                             // streamed status event, so two rapidly submitted
@@ -2497,7 +2618,7 @@ fn session_worker_with_connector(
                 retry_countdown = None;
             }
 
-            if !turn_active && unaccepted_sends.is_empty() {
+            if !history.has_buffered() && !turn_active && unaccepted_sends.is_empty() {
                 if let Some(model) = pending_model.take() {
                     if let Err(error) = client.set_model(real_id, &model) {
                         let _ = updates.send(Update::CommandFailed {
@@ -2511,7 +2632,8 @@ fn session_worker_with_connector(
             // A transient turn failure scheduled an automatic continuation.
             // The failed prompt is already in the transcript, so resume the
             // session with a hidden reminder rather than resending it.
-            if !turn_active
+            if !history.has_buffered()
+                && !turn_active
                 && unaccepted_sends.is_empty()
                 && turn_retry.take_due(std::time::Instant::now())
             {
@@ -2550,11 +2672,12 @@ fn session_worker_with_connector(
             // read with a bounded budget, leaving commands/events live between
             // attempts instead of silently keeping an empty transcript forever.
             if history.due(std::time::Instant::now()) && !client.is_closed() {
-                history.load(&client, real_id, &session_id, &updates);
+                history.load(&client, &events, real_id, &session_id, &updates);
             }
 
             let event_wait_started = std::time::Instant::now();
-            if let Some(event) = events.next_timeout(Duration::from_millis(100)) {
+            if let Some((event, covered)) = history.next_event(&events, Duration::from_millis(100))
+            {
                 reported_disconnected_events = false;
                 if recover_async_attachment_mismatch(&event, &mut unaccepted_sends, &mut pending) {
                     lost("session connection changed; reconnecting".into());
@@ -2650,7 +2773,14 @@ fn session_worker_with_connector(
                 }
                 update_turn_activity(&event, &mut turn_active);
                 _detach.set_processing(turn_active);
-                let retry_decision = turn_retry.observe(&event, std::time::Instant::now());
+                let retry_decision = if matches!(&event, ApiEvent::SoftInterruptInjected {
+                    display_role, content: Some(_), ..
+                } if jcode_sdk::api::transcript::confirms_input(display_role.as_deref()))
+                {
+                    turn_retry.user_sent()
+                } else {
+                    turn_retry.observe(&event, std::time::Instant::now())
+                };
                 let retry_failure = match &event {
                     ApiEvent::Error { message, .. }
                         if matches!(
@@ -2667,10 +2797,12 @@ fn session_worker_with_connector(
                 };
                 let closes_turn =
                     matches!(event, ApiEvent::Error { .. } | ApiEvent::TurnDone { .. });
-                let _ = updates.send(Update::Event {
-                    session_id: session_id.clone(),
-                    event: namespace_event(event, &address),
-                });
+                if !covered {
+                    let _ = updates.send(Update::Event {
+                        session_id: session_id.clone(),
+                        event: namespace_event(event, &address),
+                    });
+                }
                 // The panel clears its phase when a turn ends, so announce
                 // the pending retry after forwarding the closing event.
                 match retry_decision {
@@ -2790,6 +2922,8 @@ fn event_session_id(event: &ApiEvent) -> Option<&str> {
         | ApiEvent::TurnDone { session_id, .. }
         | ApiEvent::TurnStopped { session_id, .. }
         | ApiEvent::BackgroundProgress { session_id, .. }
+        | ApiEvent::PeerUserMessage { session_id, .. }
+        | ApiEvent::SoftInterruptInjected { session_id, .. }
         | ApiEvent::MessageAccepted { session_id }
         | ApiEvent::PermissionRequest { session_id, .. }
         | ApiEvent::SessionStatus { session_id, .. }
@@ -2829,6 +2963,8 @@ fn namespace_event(mut event: ApiEvent, address: &remote::SessionAddress) -> Api
         | ApiEvent::TurnDone { session_id, .. }
         | ApiEvent::TurnStopped { session_id, .. }
         | ApiEvent::BackgroundProgress { session_id, .. }
+        | ApiEvent::PeerUserMessage { session_id, .. }
+        | ApiEvent::SoftInterruptInjected { session_id, .. }
         | ApiEvent::MessageAccepted { session_id }
         | ApiEvent::PermissionRequest { session_id, .. }
         | ApiEvent::SessionStatus { session_id, .. }
@@ -2902,13 +3038,18 @@ pub fn collection_reminder(session_id: &str) -> Option<String> {
 fn queue_wrong_session_retry(
     error: &str,
     pending: &mut VecDeque<SessionCommand>,
+    client_id: Option<String>,
     content: String,
     images: Vec<(String, String)>,
 ) -> bool {
     if !is_wrong_session_attachment_error(error) {
         return false;
     }
-    pending.push_front(SessionCommand::Send { content, images });
+    pending.push_front(SessionCommand::Send {
+        client_id,
+        content,
+        images,
+    });
     true
 }
 
@@ -2936,6 +3077,8 @@ fn recover_async_busy(
 fn update_turn_activity(event: &ApiEvent, turn_active: &mut bool) {
     match event {
         ApiEvent::MessageAccepted { .. }
+        | ApiEvent::PeerUserMessage { .. }
+        | ApiEvent::SoftInterruptInjected { .. }
         | ApiEvent::TextDelta { .. }
         | ApiEvent::ReasoningDelta { .. }
         | ApiEvent::ToolStart { .. } => *turn_active = true,
@@ -3760,22 +3903,26 @@ mod tests {
         assert!(queue_wrong_session_retry(
             mismatch,
             &mut pending,
+            Some("correlation".into()),
             "original prompt".into(),
             images.clone(),
         ));
         let Some(SessionCommand::Send {
+            client_id,
             content,
             images: queued_images,
         }) = pending.pop_front()
         else {
             panic!("original send was not queued for retry");
         };
+        assert_eq!(client_id.as_deref(), Some("correlation"));
         assert_eq!(content, "original prompt");
         assert_eq!(queued_images, images);
 
         assert!(!queue_wrong_session_retry(
             "ordinary provider error",
             &mut pending,
+            None,
             "must not retry".into(),
             Vec::new(),
         ));
@@ -3790,6 +3937,7 @@ mod tests {
         };
         let images = vec![("image/png".into(), "payload".into())];
         let mut unaccepted = VecDeque::from([SessionCommand::Send {
+            client_id: None,
             content: "hi".into(),
             images: images.clone(),
         }]);
@@ -3803,7 +3951,7 @@ mod tests {
         assert!(unaccepted.is_empty());
         assert!(matches!(
             pending.pop_front(),
-            Some(SessionCommand::Send { content, images: queued })
+            Some(SessionCommand::Send { content, images: queued, .. })
                 if content == "hi" && queued == images
         ));
     }
@@ -3872,6 +4020,7 @@ mod tests {
 
         bridge.send(Command::Send {
             session_id: session_id.clone(),
+            client_id: None,
             content: "Reply with exactly JCODE_DESKTOP_OK and nothing else.".into(),
             images: Vec::new(),
         });
@@ -3886,10 +4035,12 @@ mod tests {
                 match update {
                     Update::MessageSubmitted {
                         session_id: event_session,
+                        ..
                     } if event_session == session_id => accepted = true,
                     Update::SendFailed {
                         session_id: event_session,
                         reason,
+                        ..
                     } if event_session == session_id => panic!("send failed: {reason}"),
                     _ => {}
                 }
@@ -3912,6 +4063,7 @@ mod tests {
             &mut workers,
             "new-session".into(),
             SessionCommand::Send {
+                client_id: None,
                 content: "hello".into(),
                 images: vec![],
             },
@@ -3938,6 +4090,7 @@ mod tests {
             &mut workers,
             "stale-session".into(),
             SessionCommand::Send {
+                client_id: None,
                 content: "do not drop me".into(),
                 images: vec![],
             },
@@ -3958,6 +4111,7 @@ mod tests {
     fn messages_are_retained_while_the_runtime_is_disconnected() {
         let (tx, rx) = channel();
         tx.send(SessionCommand::Send {
+            client_id: None,
             content: "hi".into(),
             images: vec![("image/png".into(), "cG5n".into())],
         })
@@ -3969,7 +4123,7 @@ mod tests {
         assert_eq!(pending.len(), 2);
         assert!(matches!(
             pending.pop_front(),
-            Some(SessionCommand::Send { content, images })
+            Some(SessionCommand::Send { content, images, .. })
                 if content == "hi" && images == [("image/png".into(), "cG5n".into())]
         ));
         assert!(matches!(pending.pop_front(), Some(SessionCommand::Cancel)));

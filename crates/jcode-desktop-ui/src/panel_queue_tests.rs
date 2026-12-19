@@ -275,6 +275,118 @@ fn attached_session(id: &str) -> jcode_sdk::SessionInfo {
 }
 
 #[gpui::test]
+fn assigned_session_queues_until_history_even_after_restore(cx: &mut gpui::TestAppContext) {
+    for hot_reload in [false, true] {
+        let (bridge, commands) = crate::harness::spawn_recording();
+        let images = vec![("image/png".to_owned(), "encoded image".to_owned())];
+        let panel = cx.new(|cx| Panel::new("queue-test".into(), None, None, bridge.clone(), cx));
+        let saved = panel.update(cx, |p, cx| {
+            p.status = "connected".into();
+            p.submit_or_queue("first".into(), images.clone(), false, cx);
+            p.submit_or_queue("second".into(), vec![], true, cx);
+            p.send_queued_prompt_now(0, cx);
+            assert!(commands.try_recv().is_err(), "identity alone is not ready");
+            assert!(p.items.is_empty() && p.pending_users.is_empty());
+            assert_eq!(p.prompt_queue.prompts.len(), 2);
+            let snapshot = if hot_reload {
+                p.snapshot_for_reload(cx)
+            } else {
+                p.snapshot(cx)
+            };
+            serde_json::to_vec(&snapshot).unwrap()
+        });
+        drop(panel);
+        let restored = cx.new(|cx| Panel::new("queue-test".into(), None, None, bridge, cx));
+        restored.update(cx, |p, cx| {
+            p.restore_snapshot(serde_json::from_slice(&saved).unwrap(), cx);
+            p.status = "connected".into();
+            p.send_queued_prompts(cx);
+            p.send_queued_prompt_now(1, cx);
+            assert!(
+                commands.try_recv().is_err(),
+                "the queue stays in the snapshot"
+            );
+            assert_eq!(p.prompt_queue.prompts[0].images, images);
+            p.load_history(vec![], vec![], cx);
+            p.load_history(vec![], vec![], cx);
+            assert_eq!(p.pending_users, [0]);
+            assert!(!p.has_queued_prompts());
+        });
+        assert!(
+            matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images: actual, .. })
+            if session_id == "queue-test" && content == "first\n\nsecond" && actual == images)
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "only the first history drains"
+        );
+    }
+}
+
+#[gpui::test]
+fn known_disconnect_queues_new_input_in_the_reload_snapshot(cx: &mut gpui::TestAppContext) {
+    let (bridge, commands) = crate::harness::spawn_recording();
+    let panel = cx.new(|cx| Panel::new("queue-test".into(), None, None, bridge.clone(), cx));
+    let saved = panel.update(cx, |p, cx| {
+        p.test_load_empty_history(cx);
+        p.connection_lost("socket closed", cx);
+        p.submit_or_queue("new input".into(), vec![], false, cx);
+        assert!(p.has_queued_prompts());
+        assert!(commands.try_recv().is_err());
+        p.snapshot_for_reload(cx)
+    });
+    let restored = cx.new(|cx| Panel::new("queue-test".into(), None, None, bridge, cx));
+    restored.update(cx, |p, cx| {
+        p.restore_snapshot(saved, cx);
+        p.status = "connected".into();
+        p.test_load_empty_history(cx);
+        p.test_load_empty_history(cx);
+    });
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if content == "new input")
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[gpui::test]
+fn cached_history_is_not_send_readiness_or_a_reason_to_replay(cx: &mut gpui::TestAppContext) {
+    let (bridge, commands) = crate::harness::spawn_recording();
+    let panel = cx.new(|cx| Panel::new("queue-test".into(), None, None, bridge.clone(), cx));
+    let saved = panel.update(cx, |p, cx| {
+        p.load_history(vec![], vec![], cx);
+        p.submit_or_queue("possibly delivered".into(), vec![], false, cx);
+        assert!(matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if content == "possibly delivered"));
+        assert_eq!(p.pending_users, [0]);
+        serde_json::to_vec(&p.snapshot_for_reload(cx)).unwrap()
+    });
+    drop(panel);
+    let restored = cx.new(|cx| Panel::new("queue-test".into(), None, None, bridge, cx));
+    restored.update(cx, |p, cx| {
+        p.restore_snapshot(serde_json::from_slice(&saved).unwrap(), cx);
+        p.submit_or_queue("new prompt".into(), vec![], false, cx);
+        p.apply(&event(json!({"ev":"session_status", "status":"idle"})), cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        commands.try_recv().is_err(),
+        "cached history is not a handshake"
+    );
+    restored.update(cx, |p, cx| {
+        assert_eq!(p.items, vec![Item::User("possibly delivered".into())]);
+        assert_eq!(p.prompt_queue.prompts.len(), 1);
+        p.load_history(vec![], vec![], cx);
+        p.load_history(vec![], vec![], cx);
+    });
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::Send { content, .. }) if content == "new prompt")
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "ambiguous local echo was not replayed"
+    );
+}
+
+#[gpui::test]
 fn startup_enter_and_ctrl_enter_queue_until_attached_history_ready(cx: &mut gpui::TestAppContext) {
     cx.update(crate::input::bind_keys);
     let (bridge, commands) = crate::harness::spawn_recording();
@@ -316,7 +428,7 @@ fn startup_enter_and_ctrl_enter_queue_until_attached_history_ready(cx: &mut gpui
         p.send_queued_prompts(cx);
     });
     assert!(
-        matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images })
+        matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images, .. })
         if session_id == "session-ready" && content == "first startup prompt\n\nsecond startup prompt" && images.is_empty())
     );
     assert!(commands.try_recv().is_err(), "readiness cannot send twice");
@@ -348,7 +460,7 @@ fn startup_queue_preserves_images_through_snapshot_and_waits_for_identity(
         p.send_queued_prompts(cx);
     });
     assert!(
-        matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images: actual })
+        matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images: actual, .. })
         if session_id == "local-recovery" && content == "with attachment" && actual == images)
     );
     assert!(commands.try_recv().is_err());

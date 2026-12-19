@@ -925,7 +925,6 @@ impl Workspace {
     ) -> Self {
         crate::input::bind_keys(cx);
         crate::init_harness();
-        let bridge = harness::spawn();
         let accounts_feed = accounts::spawn();
         let launch = snapshot
             .as_ref()
@@ -937,6 +936,11 @@ impl Workspace {
                     window.window_handle().window_id().as_u64(),
                 )
             });
+        let requested_session = jcode_desktop_api::LaunchMode::requested_session(&launch.args);
+        let bridge = harness::spawn_for_session(
+            requested_session.clone(),
+            jcode_desktop_api::LaunchMode::session_socket(&launch.args),
+        );
         let performance_enabled = crate::performance::enabled(std::env::args_os());
         let resume_requested = jcode_desktop_api::LaunchMode::resume_requested(&launch.args);
         let resume_snapshot = snapshot.as_ref().map(|snapshot| snapshot.resume.clone());
@@ -1225,6 +1229,11 @@ impl Workspace {
             _performance_task: performance_task,
             _live_profile_task: crate::live_profile::spawn(window, cx),
         };
+        // A direct session launch should show the conversation, not the
+        // optional welcome demo. Don't dismiss it for ordinary launches.
+        if requested_session.is_some() {
+            workspace.account_sign_in.visible = false;
+        }
         if let Some(snapshot) = snapshot {
             workspace.apply_snapshot(snapshot, cx);
         } else if harness::screenshot_mode()
@@ -1416,21 +1425,20 @@ impl Workspace {
                 workspace.sidebar_view = SidebarView::Learn;
                 workspace.tutorial_page = stage - 1;
             }
-        } else {
+        } else if requested_session.is_none() {
+            // A direct launch needs no draft. A configured remote default
+            // would otherwise start a second session in that hidden slot.
             workspace.open_startup_draft(cx);
         }
         workspace.init_resume_fixture(cx);
-        // Restore the picker after slots, but before a default remote can start.
-        let fresh_launch = resume_snapshot.is_none();
-        workspace.restore_resume(resume_snapshot, resume_requested, window, cx);
         // A reload snapshot already records which chat is open. Only a fresh
         // `--session=<id>` launch opens the requested session.
-        if fresh_launch
-            && let Some(session_id) =
-                jcode_desktop_api::LaunchMode::requested_session(&workspace.launch.args)
+        if resume_snapshot.is_none()
+            && let Some(session_id) = requested_session
         {
-            workspace.resume = None;
             workspace.open_requested_session(session_id, window, cx);
+        } else {
+            workspace.restore_resume(resume_snapshot, resume_requested, window, cx);
         }
         if workspace.resume.is_none() && workspace.remotes.default_host.is_some() {
             workspace.start_default_startup(cx);
@@ -1894,7 +1902,9 @@ impl Workspace {
             }
             panel.update(cx, |panel, cx| {
                 panel.restore_snapshot(panel_state, cx);
-                panel.prefetch_persisted_history(cx);
+                if self.allow_disk_preview(&panel.session_id) {
+                    panel.prefetch_persisted_history(cx);
+                }
             });
             if panel
                 .read(cx)
@@ -2180,6 +2190,12 @@ impl Workspace {
 
         match update {
             Update::Status(status) => self.status = status,
+            Update::SessionSocket(path) => {
+                let mut arg = std::ffi::OsString::from("--session-socket=");
+                arg.push(path);
+                self.launch.args.push(arg);
+                return false;
+            }
             Update::StartupRetry(status) => {
                 if self.remotes.default_host.is_none() {
                     for slot in &self.slots {
@@ -2343,6 +2359,7 @@ impl Workspace {
                         {
                             self.bridge.send(Command::Send {
                                 session_id,
+                                client_id: None,
                                 content: HELP_SESSION_PROMPT.into(),
                                 images: Vec::new(),
                             });
@@ -2457,17 +2474,37 @@ impl Workspace {
                     }
                 }
             }
-            Update::SendFailed { session_id, reason } => {
+            Update::SendFailed {
+                session_id,
+                client_id,
+                reason,
+            } => {
                 for slot in &self.slots {
                     if slot.panel.read(cx).session_id == session_id {
                         slot.panel.update(cx, |panel, cx| {
+                            if let Some(id) = client_id {
+                                panel.reject_submission(&id);
+                            }
                             panel.message_failed(format!("message failed: {reason}"), cx);
                         });
                         break;
                     }
                 }
             }
-            Update::MessageSubmitted { .. } => {}
+            Update::MessageSubmitted {
+                session_id,
+                steering_id,
+            } => {
+                if let Some(id) = steering_id
+                    && let Some(slot) = self
+                        .slots
+                        .iter()
+                        .find(|s| s.panel.read(cx).session_id == session_id)
+                {
+                    slot.panel
+                        .update(cx, |panel, cx| panel.steer_submitted(&id, cx));
+                }
+            }
             Update::SessionSaved {
                 session_id,
                 saved,
@@ -2617,6 +2654,13 @@ impl Workspace {
         true
     }
 
+    // Direct launches include older TUIs whose live endpoint resolves on the
+    // bridge thread. Until attach succeeds a disk copy is not evidence that
+    // this window is looking at the same conversation.
+    fn allow_disk_preview(&self, id: &str) -> bool {
+        jcode_desktop_api::LaunchMode::requested_session(&self.launch.args).as_deref() != Some(id)
+    }
+
     /// Open `session` as a panel immediately to the right of the focused panel,
     /// mirroring niri's "new column opens right of the focused column".
     /// Returns the index of the new slot.
@@ -2639,7 +2683,9 @@ impl Workspace {
         });
         Panel::connect_input(&panel, cx);
         if !Panel::is_pending_session_id(&session_id) {
-            panel.update(cx, |panel, cx| panel.prefetch_persisted_history(cx));
+            if self.allow_disk_preview(&session_id) {
+                panel.update(cx, |panel, cx| panel.prefetch_persisted_history(cx));
+            }
             self.bridge.send(Command::Watch { session_id });
         }
         let slot = Slot {

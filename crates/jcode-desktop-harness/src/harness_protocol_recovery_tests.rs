@@ -127,6 +127,59 @@ fn unknown_session_server(
 }
 
 #[test]
+fn live_handoff_is_scoped_to_one_window_and_one_local_chat() {
+    let first = SessionTransports::for_launch(Some("same-id".into()), Some("/first.sock".into()));
+    let second = SessionTransports::for_launch(Some("same-id".into()), Some("/second.sock".into()));
+    assert_eq!(
+        first.socket_for("same-id"),
+        Some(std::path::Path::new("/first.sock"))
+    );
+    assert_eq!(
+        second.socket_for("same-id"),
+        Some(std::path::Path::new("/second.sock"))
+    );
+    assert_eq!(first.socket_for("unrelated"), None);
+    let remote = remote::namespace("example", "same-id");
+    assert!(
+        SessionTransports::for_launch(Some(remote), Some("/first.sock".into()))
+            .live
+            .is_none()
+    );
+    let bad = SessionTransports::for_launch(Some("same-id".into()), Some("relative".into()));
+    assert!(
+        matches!(bad.connect_local("same-id", "panel"), Err(error) if error.kind == jcode_sdk::ErrorKind::InvalidOption)
+    );
+}
+
+#[test]
+fn live_handoff_retries_the_same_id_instead_of_replacing_a_missing_session() {
+    let (commands, rx) = channel();
+    let (tx, updates) = update_channel();
+    let worker = std::thread::spawn(move || {
+        let mut servers = Vec::new();
+        session_worker_loop("session_tui".into(), rx, tx, None, true, |address| {
+            assert_eq!(address.session_id, "session_tui");
+            assert!(address.host.is_none());
+            let (client, shutdown, server) = unknown_session_server(servers.is_empty(), false);
+            servers.push((shutdown, server));
+            Ok(client)
+        });
+        assert_eq!(servers.len(), 2);
+        for (shutdown, server) in servers {
+            let _ = shutdown.shutdown(std::net::Shutdown::Both);
+            server.join().unwrap();
+        }
+    });
+    wait_update(&updates, |u| match u {
+        Update::SessionConnected { session_id } => session_id == "session_tui",
+        Update::SessionMissing { .. } => panic!("handoff must never request a replacement"),
+        _ => false,
+    });
+    commands.send(SessionCommand::Stop).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn unknown_session_during_attach_emits_session_missing_and_stops_immediately() {
     for ui_id in [
         "session_mosquito_missing".to_owned(),
@@ -197,6 +250,7 @@ fn unknown_session_during_send_verifies_via_attach_and_emits_session_missing() {
     wait_update(&updates, |u| matches!(u, Update::SessionConnected { .. }));
     commands
         .send(SessionCommand::Send {
+            client_id: None,
             content: "hi".into(),
             images: vec![],
         })

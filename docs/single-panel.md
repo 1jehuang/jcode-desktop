@@ -11,10 +11,20 @@ single-panel window does not replace or change an existing normal,
 
 All single-panel windows share **one host process**. The first launch becomes
 that host. Later launches forward their arguments (`--resume`,
-`--session=<id>`) and window-scoped environment (`JCODE_DESKTOP_WORKING_DIR`,
+`--session=<id>`, `--session-socket=<path>`) and window-scoped environment (`JCODE_DESKTOP_WORKING_DIR`,
 `JCODE_DESKTOP_STATE`) over the host's socket and exit immediately. Each window
 keeps its own launch settings, chat, and state. Sharing one GPU context, one UI
-library, and one runtime saves roughly 60 to 150 MiB for every extra window.
+library, and the default runtime saves roughly 60 to 150 MiB for every extra window.
+
+## Join a terminal chat
+
+Run `/desktop` in a connected Jcode TUI. The new window joins the terminal's
+live chat, including a chat that has never been saved. Prompts and replies
+appear in both clients. The terminal stays attached. Each window remembers
+its own daemon, so two terminals can use different private servers even
+though their windows share a Desktop process. If the original daemon is
+unavailable, the window waits for it instead of opening a saved copy or
+creating another chat. Standalone terminals without a daemon cannot share.
 
 `--new-process` used to start an isolated host per window. It is now accepted
 for existing shortcuts but ignored. Isolated hosts accumulated for days, never
@@ -69,7 +79,7 @@ python3 scripts/verify-resume-panel.py target/resume-panel.png \
 - **Super+Q** closes the chat window. While a utility view is open, it closes
   that view and returns to the conversation. Other windows continue running.
   The shared host exits after its last window closes.
-- Each launch starts a fresh chat, without reading or overwriting workspace
+- A plain `--single-panel` launch starts a fresh chat, without reading or overwriting workspace
   crash-recovery files. Normal session history still belongs to Jcode.
 - **Ctrl+R** and `/update` in a source hot-reload build rebuild the shared host
   once and reload **every** single-panel window, preserving each chat. The

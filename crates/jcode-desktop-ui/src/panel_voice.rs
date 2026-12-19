@@ -690,8 +690,14 @@ impl Panel {
         self.voice.live_transcript.clear();
         // Focused holds show the sent prompt in the transcript. Only the
         // unfocused OS pill needs a confirmation label.
-        self.voice.decision = self.voice.global_capture.then(|| "Sent to agent".into());
         self.submit_or_queue(tag::wrap(&text), Vec::new(), false, cx);
+        self.voice.decision = self.voice.global_capture.then(|| {
+            if self.prompt_queue.waiting_for_connection {
+                "Queued until connected".into()
+            } else {
+                "Sent to agent".into()
+            }
+        });
         jcode_voice::timing::mark("ui sent transcript");
         cx.notify();
     }
@@ -820,8 +826,12 @@ impl Panel {
         if coding_agent {
             // Send only this utterance, never text or attachments already in the composer.
             // Send ASAP like Enter: an active turn is steered, not queued behind.
-            self.voice.decision = Some("Jev chose: Coding agent · Sent now".into());
             self.submit_or_queue(tag::wrap(&text), Vec::new(), false, cx);
+            self.voice.decision = Some(if self.prompt_queue.waiting_for_connection {
+                "Jev chose: Coding agent · Queued until connected".into()
+            } else {
+                "Jev chose: Coding agent · Sent now".into()
+            });
         } else if let Some(action) = quick_action {
             self.voice.decision = Some("Jev chose: Quick action · Navigation".into());
             cx.emit(VoiceActionRequested(action, text));
@@ -1150,7 +1160,7 @@ mod tests {
             panel.finish_voice_routing(&attempt, Ok(VoiceIntent::CodingAgent), cx);
         });
         assert!(
-            matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images })
+            matches!(commands.try_recv(), Ok(Command::Send { session_id, content, images, .. })
             if session_id == "voice-agent" && *content == tag::wrap("debug this failure") && images.is_empty())
         );
         assert!(
@@ -1710,6 +1720,7 @@ mod tests {
             )
         });
         panel.update(cx, |panel, cx| {
+            panel.test_load_empty_history(cx);
             panel.input.update(cx, |input, cx| {
                 input.set_content("Typed while transcribing".into(), cx)
             });

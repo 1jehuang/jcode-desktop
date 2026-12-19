@@ -14,6 +14,7 @@ fn busy_error() -> ApiEvent {
 fn busy_recovery_retains_images_and_never_replays_twice() {
     let images = vec![("image/png".into(), "original image bytes".into())];
     let mut unaccepted = VecDeque::from([SessionCommand::Send {
+        client_id: None,
         content: "look at this".into(),
         images: images.clone(),
     }]);
@@ -29,7 +30,7 @@ fn busy_recovery_retains_images_and_never_replays_twice() {
         &mut pending
     ));
     assert!(
-        matches!(pending.pop_front(), Some(SessionCommand::Send { content, images: actual })
+        matches!(pending.pop_front(), Some(SessionCommand::Send { content, images: actual, .. })
         if content == "look at this" && actual == images)
     );
     assert!(matches!(pending.pop_front(), Some(SessionCommand::Cancel)));
@@ -38,6 +39,7 @@ fn busy_recovery_retains_images_and_never_replays_twice() {
 #[test]
 fn ordinary_errors_do_not_trigger_busy_recovery() {
     let mut unaccepted = VecDeque::from([SessionCommand::Send {
+        client_id: None,
         content: "prompt".into(),
         images: vec![],
     }]);
@@ -173,6 +175,7 @@ mod socket_tests {
         fn send(&self, content: &str, images: Vec<(String, String)>) {
             self.commands
                 .send(SessionCommand::Send {
+                    client_id: Some(format!("test-{content}")),
                     content: content.into(),
                     images,
                 })
@@ -244,8 +247,8 @@ mod socket_tests {
         expected_images: Vec<(String, String)>,
     ) {
         assert!(
-            matches!(request, ApiRequest::SoftInterrupt { session_id, content, images, urgent, .. }
-            if session_id == "s1" && content == expected && images == expected_images && urgent)
+            matches!(request, ApiRequest::SoftInterrupt { session_id, content, images, urgent, client_id: Some(id) }
+            if session_id == "s1" && content == expected && images == expected_images && urgent && id == format!("test-{expected}"))
         );
     }
 

@@ -93,6 +93,7 @@ fn strip_transient(args: &[String]) -> Vec<String> {
         .filter(|arg| {
             !TRANSIENT_FLAGS.contains(&arg.as_str())
                 && !arg.starts_with("--session=")
+                && !arg.starts_with("--session-socket=")
                 && !arg.starts_with(RESTORE_FLAG)
         })
         .cloned()
@@ -204,7 +205,24 @@ fn decode_restore(bytes: &[u8]) -> Option<WorkspaceSnapshot> {
         slot.panel.terminal_output_cursor = None;
     }
     if let Some(launch) = snapshot.launch.as_mut() {
-        launch.args = strip_transient(&launch.args);
+        // The worker must not put a fresh chat request on its command line.
+        // Inside the snapshot, though, this pair routes the restored Watch
+        // back to its original daemon. Never apply it to a different slot.
+        let mut args = strip_transient(&launch.args);
+        if let Some(id) = jcode_desktop_api::LaunchMode::requested_session(&launch.args)
+            && snapshot
+                .slots
+                .iter()
+                .any(|slot| slot.panel.session_id == id)
+            && let Some(socket) = launch
+                .args
+                .iter()
+                .find(|arg| arg.starts_with("--session-socket="))
+        {
+            args.push(format!("--session={id}"));
+            args.push(socket.clone());
+        }
+        launch.args = args;
     }
     Some(snapshot)
 }
@@ -604,6 +622,7 @@ mod tests {
             "--global-voice-hold",
             "--hot-reload",
             "--session=abc",
+            "--session-socket=/tmp/private.sock",
             "--restore-state=/tmp/x.json",
             "--resume",
         ]
@@ -638,6 +657,25 @@ mod tests {
         assert_eq!(snapshot.slots[0].panel.terminal_output_cursor, None);
         assert_eq!(snapshot.slots[0].panel.draft.content, "hello");
         assert_eq!(snapshot.launch.unwrap().args, vec!["--single-panel"]);
+
+        let mut chat = manifests[0].snapshot.clone();
+        chat["slots"][0]["panel"]["terminal_resource_id"] = serde_json::Value::Null;
+        chat["launch"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("--session-socket=/tmp/private.sock"));
+        let restored = decode_restore(&serde_json::to_vec(&chat).unwrap()).unwrap();
+        assert_eq!(
+            restored.launch.unwrap().args,
+            [
+                "--single-panel",
+                "--session=x",
+                "--session-socket=/tmp/private.sock"
+            ]
+        );
+        chat["slots"][0]["panel"]["session_id"] = serde_json::json!("other");
+        let restored = decode_restore(&serde_json::to_vec(&chat).unwrap()).unwrap();
+        assert_eq!(restored.launch.unwrap().args, ["--single-panel"]);
     }
 
     #[test]

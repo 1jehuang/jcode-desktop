@@ -133,7 +133,16 @@ fn bridge_loop(
     let (updates, updates_rx) = update_channel();
     let internal = commands.clone();
     let handle = std::thread::spawn(move || {
-        run_with_transports(updates, rx, internal, pool, Default::default())
+        run_with_transports(
+            updates,
+            rx,
+            internal,
+            SessionTransports {
+                remote: pool,
+                live: None,
+            },
+            Default::default(),
+        )
     });
     (commands, updates_rx, handle)
 }
@@ -312,6 +321,7 @@ fn every_remote_worker_spawn_path_and_adopted_reconnect_uses_run_pool() {
         },
         Command::Send {
             session_id: id("send"),
+            client_id: None,
             content: "hello".into(),
             images: vec![],
         },

@@ -84,6 +84,7 @@ fn temporary_access_check_offers_resume_not_a_login_or_model_switch(cx: &mut gpu
     let (panel, vcx) =
         cx.add_window_view(|_, cx| Panel::new("access-test".into(), None, None, bridge, cx));
     panel.update(vcx, |panel, cx| {
+        panel.test_load_empty_history(cx);
         panel.items.push(Item::User("Original request".into()));
         failed_turn(panel, message, cx);
         panel.status = "idle".into();
@@ -110,6 +111,7 @@ fn recovery_resume_click_sends_one_fresh_continuation_and_preserves_draft(
         let (panel, vcx) =
             cx.add_window_view(|_, cx| Panel::new("resume-test".into(), None, None, bridge, cx));
         panel.update(vcx, |panel, cx| {
+            panel.test_load_empty_history(cx);
             panel
                 .items
                 .push(Item::User("Original request must not be replayed".into()));

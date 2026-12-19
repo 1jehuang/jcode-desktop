@@ -10,6 +10,8 @@ pub struct TranscriptSnapshot {
     status: String,
     connection_phase: String,
     #[serde(default)]
+    local_echoes: HashMap<String, usize>,
+    #[serde(default)]
     expanded_tools: HashSet<String>,
 }
 
@@ -24,6 +26,11 @@ impl PartialEq for TranscriptImage {
 }
 
 impl Panel {
+    #[cfg(test)]
+    pub(crate) fn test_load_empty_history(&mut self, cx: &mut Context<Self>) {
+        self.load_history(Vec::new(), Vec::new(), cx);
+    }
+
     pub fn snapshot_for_reload(&self, cx: &App) -> PanelSnapshot {
         let mut snapshot = self.snapshot(cx);
         snapshot.transcript = Some(self.transcript_snapshot());
@@ -38,6 +45,7 @@ impl Panel {
             history_loaded: self.history_loaded,
             status: self.status.clone(),
             connection_phase: self.connection_phase.clone(),
+            local_echoes: self.local_echoes.clone(),
             expanded_tools: self.expanded_tools.clone(),
         }
     }
@@ -67,8 +75,11 @@ impl Panel {
         self.text_reveal.snap(self.streaming_text.len());
         self.reasoning_reveal.snap(self.streaming_reasoning.len());
         self.history_loaded = snapshot.history_loaded;
+        self.awaiting_reattach_history = true;
         self.status = snapshot.status;
         self.connection_phase = snapshot.connection_phase;
+        // Pickup correlation survives UI replacement, never resend authority.
+        self.local_echoes = snapshot.local_echoes;
         self.transcript_measurements.dirty = true;
     }
 
@@ -123,13 +134,7 @@ impl Panel {
         let offset = prefix.len();
         prefix.append(&mut self.items);
         *self.items = prefix;
-        for index in &mut self.pending_users {
-            *index += offset;
-        }
-        self.accepted_users = std::mem::take(&mut self.accepted_users)
-            .into_iter()
-            .map(|(index, at)| (index + offset, at))
-            .collect();
+        self.remap_prompt_rows(|index| Some(index + offset));
         self.history_loaded = true;
         self.restored_transcript = false;
         true
@@ -152,10 +157,15 @@ impl Panel {
             .collect();
         // Content alone cannot identify repeated prompts. Compare the whole
         // sequence and never let a shorter persisted view roll a live turn back.
-        if local_users.is_empty() || !history_users.starts_with(&local_users) {
+        if history_users.is_empty() || !history_users.starts_with(&local_users) {
             return;
         }
-        if history_users.len() > local_users.len() {
+        if local_users.is_empty() {
+            // A previously empty attachment may have missed its first peer
+            // turns. Prepend through the newest user, keeping any live output
+            // after that boundary and deferring the final answer until idle.
+            self.hydrate_restored_prefix(messages);
+        } else if history_users.len() > local_users.len() {
             let next_user = messages
                 .iter()
                 .enumerate()

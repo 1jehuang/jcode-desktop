@@ -51,6 +51,7 @@ fn unknown_commands_stay_local_and_do_not_start_model_work(cx: &mut gpui::TestAp
 fn workflows_dispatch_expanded_prompts_and_preserve_arguments(cx: &mut gpui::TestAppContext) {
     let (bridge, commands) = crate::harness::spawn_recording();
     let panel = cx.new(|cx| Panel::new("workflow-session".into(), None, None, bridge, cx));
+    panel.update(cx, Panel::test_load_empty_history);
     for name in [
         "/plan",
         "/test",
@@ -67,6 +68,7 @@ fn workflows_dispatch_expanded_prompts_and_preserve_arguments(cx: &mut gpui::Tes
             session_id,
             content,
             images,
+            ..
         } = commands.try_recv().unwrap()
         else {
             panic!("{name} did not dispatch a prompt");

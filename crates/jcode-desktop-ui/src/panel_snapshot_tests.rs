@@ -163,6 +163,188 @@ fn reconnect_history_waits_for_idle_and_never_duplicates_buffered_delta(
 }
 
 #[gpui::test]
+fn initial_history_overlap_keeps_repeated_local_echo_indices(cx: &mut gpui::TestAppContext) {
+    let (panel, vcx) = setup(cx);
+    panel.update(vcx, |panel, cx| {
+        *panel.items = vec![Item::User("repeat".into()), Item::User("repeat".into())];
+        panel.accepted_users.insert(0, Instant::now());
+        panel.pending_users.push_back(1);
+        let messages = history(&[("user", "old"), ("assistant", "answer"), ("user", "repeat")]);
+        for _ in 0..2 {
+            panel.load_history(messages.clone(), vec![], cx);
+            assert_eq!(
+                panel.items,
+                vec![
+                    Item::User("old".into()),
+                    Item::Assistant("answer".into()),
+                    Item::User("repeat".into()),
+                    Item::User("repeat".into()),
+                ]
+            );
+            assert!(panel.accepted_users.contains_key(&2));
+            assert_eq!(panel.pending_users, [3]);
+        }
+    });
+}
+
+#[gpui::test]
+fn same_text_history_never_consumes_pending_input_or_new_peer_turns(cx: &mut gpui::TestAppContext) {
+    for already_sent in [false, true] {
+        let (panel, vcx) = setup(cx);
+        panel.update(vcx, |panel, cx| {
+            if already_sent {
+                panel.items.push(Item::User("repeat".into()));
+                panel.pending_users.push_back(0);
+            } else {
+                panel.submit_or_queue("repeat".into(), vec![], false, cx);
+            }
+            for _ in 0..2 {
+                panel.load_history(history(&[("user", "repeat")]), vec![], cx);
+                assert_eq!(panel.items, vec![Item::User("repeat".into()); 2]);
+                assert_eq!(panel.pending_users, [1]);
+            }
+            for _ in 0..2 {
+                panel.apply(
+                    &ApiEvent::PeerUserMessage {
+                        session_id: panel.session_id.clone(),
+                        content: "repeat".into(),
+                    },
+                    cx,
+                );
+            }
+            assert_eq!(panel.items, vec![Item::User("repeat".into()); 4]);
+            assert_eq!(panel.pending_users, [1]);
+            assert!(panel.accepted_users.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn matching_settled_history_releases_a_reload_queue_without_an_idle_event(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, vcx) = setup(cx);
+    panel.update(vcx, |panel, cx| {
+        let messages = history(&[("user", "prior"), ("assistant", "settled")]);
+        panel.load_history(messages.clone(), vec![], cx);
+        let saved = panel.snapshot_for_reload(cx);
+        panel.restore_snapshot(saved, cx);
+        panel.status = "connected".into();
+        panel.submit_or_queue("follow-up".into(), vec![], false, cx);
+        assert!(panel.has_queued_prompts());
+        panel.load_history(messages, vec![], cx);
+        assert!(!panel.has_queued_prompts());
+        assert_eq!(panel.pending_users, [2]);
+        assert_eq!(panel.items.last(), Some(&Item::User("follow-up".into())));
+    });
+}
+
+#[gpui::test]
+fn reload_with_a_queued_prompt_finishes_the_missed_peer_turn_first(cx: &mut gpui::TestAppContext) {
+    let (panel, vcx) = setup(cx);
+    panel.update(vcx, |panel, cx| {
+        panel.test_load_empty_history(cx);
+        let saved = panel.snapshot_for_reload(cx);
+        panel.restore_snapshot(saved, cx);
+        panel.submit_or_queue("my follow-up".into(), vec![], false, cx);
+        panel.status = "connected".into();
+        panel.load_history(
+            history(&[("user", "peer"), ("assistant", "answer")]),
+            vec![],
+            cx,
+        );
+        assert_eq!(panel.items, vec![Item::User("peer".into())]);
+        assert!(panel.has_queued_prompts());
+        idle(panel, cx);
+    });
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, _| {
+        assert_eq!(
+            panel.items,
+            vec![
+                Item::User("peer".into()),
+                Item::Assistant("answer".into()),
+                Item::User("my follow-up".into()),
+            ]
+        );
+        assert_eq!(panel.pending_users, [2]);
+        assert!(!panel.has_queued_prompts());
+    });
+}
+
+#[gpui::test]
+fn reconnect_with_no_local_turns_hydrates_missed_peer_turns_once(cx: &mut gpui::TestAppContext) {
+    let (panel, vcx) = setup(cx);
+    panel.update(vcx, |panel, cx| {
+        panel.load_history(vec![], vec![], cx);
+        let peer = history(&[
+            ("user", "repeat"),
+            ("assistant", "first answer"),
+            ("user", "repeat"),
+            ("assistant", "second answer"),
+        ]);
+        for _ in 0..2 {
+            panel.load_history(peer.clone(), vec![], cx);
+            assert_eq!(
+                panel.items,
+                vec![
+                    Item::User("repeat".into()),
+                    Item::Assistant("first answer".into()),
+                    Item::User("repeat".into()),
+                ]
+            );
+        }
+        idle(panel, cx);
+        assert_eq!(
+            panel.items.last(),
+            Some(&Item::Assistant("second answer".into()))
+        );
+        panel.load_history(peer, vec![], cx);
+        idle(panel, cx);
+        assert_eq!(panel.items.len(), 4);
+        assert!(panel.pending_users.is_empty());
+    });
+}
+
+#[gpui::test]
+fn first_missed_peer_turn_defers_to_live_output_and_preserves_pending_local_rows(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, vcx) = setup(cx);
+    panel.update(vcx, |panel, cx| {
+        panel.load_history(vec![], vec![], cx);
+        panel.load_history(history(&[("assistant", "unanchored")]), vec![], cx);
+        idle(panel, cx);
+        assert!(panel.items.is_empty());
+        let peer = history(&[("user", "peer"), ("assistant", "answer")]);
+        panel.load_history(peer.clone(), vec![], cx);
+        assert_eq!(panel.items, vec![Item::User("peer".into())]);
+        panel.apply(
+            &ApiEvent::TextDelta {
+                session_id: "reload-test".into(),
+                message_id: None,
+                text: "answer".into(),
+            },
+            cx,
+        );
+        idle(panel, cx);
+        panel.submit_or_queue("local".into(), vec![], false, cx);
+        panel.load_history(peer, vec![], cx);
+        idle(panel, cx);
+        assert_eq!(
+            panel.items,
+            vec![
+                Item::User("peer".into()),
+                Item::Assistant("answer".into()),
+                Item::User("local".into()),
+            ]
+        );
+        assert_eq!(panel.pending_users, [2]);
+        assert!(panel.accepted_users.is_empty());
+    });
+}
+
+#[gpui::test]
 fn reconnect_recovery_respects_user_boundary_and_hydrates_newer_turns(
     cx: &mut gpui::TestAppContext,
 ) {
