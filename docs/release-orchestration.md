@@ -55,6 +55,11 @@ python3 scripts/release_notes.py desktop-v0.3.4 --limit 1850
 
 ### Public before/after comparisons
 
+The read-only `discord-gallery.yml` postflight and the scheduling policy script
+`scripts/auto-release.py` do not change the app or its packaging. Edits to
+these alone do not reserve a new beta. The coordinator still runs its tests
+on each push, and all build and publication workflows remain release inputs.
+
 For changes that are easier to see than describe, plan a reproducible offline
 fixture alongside the changelog bullet. **After** the stable tag passes public
 acceptance, follow [Desktop release visuals](release-visuals.md) to pin the two
