@@ -128,6 +128,54 @@ fn startup_draft_accepts_typing_before_connection_and_promotes_in_place(
 }
 
 #[gpui::test]
+fn startup_connects_the_draft_behind_release_notes_but_not_a_hidden_draft(
+    cx: &mut gpui::TestAppContext,
+) {
+    for resume_existing in [false, true] {
+        let (bridge, commands) = harness::spawn_recording();
+        let (workspace, vcx) = cx.add_window_view(|window, cx| {
+            let mut w = Workspace::for_test(learning::Coach::new(), cx);
+            w.set_test_bridge(bridge);
+            w.connected = false;
+            w.open_startup_draft(cx);
+            if resume_existing {
+                w.push_test_panel("existing", cx);
+                w.set_active(1, cx);
+            }
+            w.open_changelog(&OpenChangelog, window, cx);
+            w
+        });
+        workspace.update_in(vcx, |w, window, cx| {
+            assert!(w.slots[w.active].panel.read(cx).is_changelog());
+            assert!(commands.try_recv().is_err());
+            w.apply(Update::Connected, cx);
+            w.apply(Update::Connected, cx);
+            if !resume_existing {
+                assert!(matches!(commands.try_recv(), Ok(Command::CreateSession {
+                    request_id: Some(id), ..
+                }) if id == Panel::STARTUP_SESSION_ID));
+                w.apply(
+                    Update::SessionCreated {
+                        session: created("session-ready"),
+                        request_id: Some(Panel::STARTUP_SESSION_ID.into()),
+                    },
+                    cx,
+                );
+            }
+            assert!(w.slots[w.active].panel.read(cx).is_changelog());
+            w.close_panel(&ClosePanel, window, cx);
+            let expected = if resume_existing {
+                "existing"
+            } else {
+                "session-ready"
+            };
+            assert_eq!(w.slots[w.active].panel.read(cx).session_id, expected);
+            assert!(commands.try_recv().is_err(), "no extra session or watch");
+        });
+    }
+}
+
+#[gpui::test]
 fn startup_draft_survives_reload_without_watching_placeholder(cx: &mut gpui::TestAppContext) {
     cx.update(crate::input::bind_keys);
     let (bridge, commands) = harness::spawn_recording();

@@ -1441,6 +1441,26 @@ impl Workspace {
         workspace
     }
 
+    fn startup_draft_selected(&self, cx: &App) -> bool {
+        let Some(active) = self.slots.get(self.active) else {
+            return false;
+        };
+        if active.closing || active.row != self.active_row {
+            return false;
+        }
+        // First-launch notes take focus before the daemon connects. Only the
+        // chat that closing the notes would restore is still a startup target.
+        if active.panel.read(cx).is_changelog() {
+            return self.slots.iter().any(|slot| {
+                !slot.closing
+                    && slot.row == self.active_row
+                    && Some(slot.panel.entity_id()) == self.previous
+                    && slot.panel.read(cx).is_startup_draft()
+            });
+        }
+        active.panel.read(cx).is_startup_draft()
+    }
+
     fn open_startup_draft(&mut self, cx: &mut Context<Self>) {
         self.active = self.open_session(
             jcode_sdk::SessionInfo {
@@ -2215,11 +2235,7 @@ impl Workspace {
                 self.status = "connected".into();
                 if let Some(state) = self.resume.as_mut() {
                     state.start_on_close = true;
-                } else if self
-                    .slots
-                    .get(self.active)
-                    .is_some_and(|slot| slot.panel.read(cx).is_startup_draft())
-                {
+                } else if self.startup_draft_selected(cx) {
                     self.start_default_startup(cx);
                 }
             }
