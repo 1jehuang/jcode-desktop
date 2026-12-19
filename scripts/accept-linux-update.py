@@ -210,15 +210,25 @@ def main():
         text = screen_text("2-restarted")
         for pid, exe in fresh:
             version = subprocess.check_output([exe.removesuffix(" (deleted)"), "--version"], env=env, text=True)
-            assert expect in version, f"restarted process {pid} runs {version.strip()}"
+            assert version.split()[2].removeprefix("v") == expect, f"restarted process {pid} runs {version.strip()}"
         assert "Restart" not in text.split("FPS")[0], "the restarted app still offers the update"
-        # The version pill text is 9px. Read it from an upscaled crop.
+        # This isolated profile starts with the sidebar closed. The 9px
+        # version now follows the 36px menu button, not the old sidebar inset.
         pill = root / "pill.png"
-        run(["convert", str(root / "2-restarted.png"), "-crop", "440x40+220+0", "-resize", "300%", str(pill)], timeout=60)
-        label = run(["tesseract", str(pill), "stdout"], timeout=60)
-        shown = label.replace(" ", "").replace("v8.", "v0.")  # tesseract reads a thin 0 as 8
-        assert "v" + expect in shown, f"restarted window does not show v{expect}: {label!r}"
-        evidence["pill_text"] = label.strip()
+        # Depending on font rasterization Tesseract can miss a dot or read
+        # zero as eight. Resample the same frame, never rewrite its digits.
+        readings = []
+        for scale in (600, 400, 300):
+            run(["convert", str(root / "2-restarted.png"), "-crop", "80x40+30+0",
+                 "-resize", f"{scale}%", str(pill)], timeout=60)
+            label = run(["tesseract", str(pill), "stdout", "--psm", "7", "-c",
+                         "tessedit_char_whitelist=v0123456789."], timeout=60).strip()
+            readings.append(label)
+            if label == "v" + expect:
+                break
+        else:
+            raise AssertionError(f"restarted window does not show v{expect}: {readings!r}")
+        evidence["pill_text"] = label
         evidence["restarted_version"] = expect
         evidence["result"] = "automatic update installed and restarted onto the new build"
         (root / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")

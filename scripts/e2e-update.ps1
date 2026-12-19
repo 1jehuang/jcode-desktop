@@ -15,9 +15,12 @@ if (-not $Expect) {
 }
 
 function Get-DesktopVersion([string]$exe) {
-  $out = & $exe --version
-  if ($LASTEXITCODE) { throw "$exe --version failed" }
-  return (($out -split '\s+')[2]) -replace '^v', ''
+  # Desktop is a GUI executable. Keep its output pipe open until it exits,
+  # just like the --update invocation below, even outside a console session.
+  $out = (& $exe --version | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0) { throw "$exe --version exited $LASTEXITCODE" }
+  if ($out -match '^Jcode Desktop v?(\d+\.\d+\.\d+\S*)') { return $Matches[1] }
+  throw "Unexpected $exe --version output: '$out'"
 }
 
 $old = Get-DesktopVersion $Binary
