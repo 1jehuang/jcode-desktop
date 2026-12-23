@@ -1,6 +1,38 @@
-//! Conservative, display-only summaries of goal assessments.
+//! Conservative, display-only summaries of todo state and goal assessments.
 
 use jcode_base::todo::TodoGoal;
+use jcode_sdk::todo;
+
+/// A live wait already has progress UI. Never infer this from the notice text:
+/// a single skip can also contain a sign-in request or a blocked goal.
+pub fn only_waiting_on_live_work(state: &todo::TodoSnapshot) -> bool {
+    let mut waiting = false;
+    for item in state
+        .todos
+        .iter()
+        .filter(|item| todo::is_incomplete_todo(item))
+    {
+        if todo::todo_requires_user_auth(item)
+            || todo::todo_goal_cannot_complete(item, &state.goals)
+        {
+            return false;
+        }
+        let worker_running = item
+            .assigned_to
+            .as_ref()
+            .is_some_and(|id| state.running_workers.contains(id));
+        if !worker_running
+            && !todo::todo_waits_on_running_task(item, |id| {
+                state.running_background_tasks.iter().any(|task| task == id)
+            })
+        {
+            return false;
+        }
+        waiting = true;
+    }
+    // A separate goal may still need attention even if every open todo waits.
+    waiting && todo::undelivered_goal_message(&state.todos, &state.goals).is_none()
+}
 
 /// Collapse goal assessments into one overall display row.
 ///
@@ -96,6 +128,62 @@ mod tests {
         Autonomy, Difficulty, FeedbackLoopCoverage, FeedbackLoopRelevance, FeedbackLoopState,
         FeedbackLoopTraceability, IterationMaturity,
     };
+
+    #[test]
+    fn only_confirmed_live_dependencies_count_as_waits() {
+        let mut state = todo::TodoSnapshot::default();
+        assert!(!only_waiting_on_live_work(&state));
+        state.todos.push(todo::TodoItem {
+            status: "pending".into(),
+            waiting_on: vec!["finished".into(), "build".into()],
+            ..Default::default()
+        });
+        state.running_background_tasks.push("unrelated".into());
+        assert!(!only_waiting_on_live_work(&state));
+        state.running_background_tasks.push("build".into());
+        assert!(only_waiting_on_live_work(&state));
+        state.todos.push(todo::TodoItem {
+            status: "in_progress".into(),
+            assigned_to: Some("worker".into()),
+            ..Default::default()
+        });
+        assert!(!only_waiting_on_live_work(&state));
+        state.running_workers.push("worker".into());
+        assert!(only_waiting_on_live_work(&state));
+        state.todos[0].status = "done".into();
+        assert!(only_waiting_on_live_work(&state));
+        state.todos[1].status = "cancelled".into();
+        assert!(!only_waiting_on_live_work(&state));
+    }
+
+    #[test]
+    fn live_work_must_not_silence_blockers_or_independent_delivery_gaps() {
+        let mut state = todo::TodoSnapshot {
+            todos: vec![todo::TodoItem {
+                status: "pending".into(),
+                waiting_on: vec!["build".into()],
+                ..Default::default()
+            }],
+            running_background_tasks: vec!["build".into()],
+            ..Default::default()
+        };
+        state.todos[0].requires_user_auth = Some(todo::TodoUserAuth {
+            reason: "Sign in".into(),
+        });
+        assert!(!only_waiting_on_live_work(&state));
+        state.todos[0].requires_user_auth = None;
+        state.goals.push(TodoGoal {
+            cannot_complete: Some("Source data unavailable".into()),
+            ..Default::default()
+        });
+        assert!(!only_waiting_on_live_work(&state));
+        state.goals[0] = TodoGoal {
+            group: Some("other goal".into()),
+            delivery_state: Some(todo::DeliveryState::PartiallyDelivered),
+            ..Default::default()
+        };
+        assert!(!only_waiting_on_live_work(&state));
+    }
 
     fn completed() -> TodoGoal {
         TodoGoal {

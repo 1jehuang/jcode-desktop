@@ -62,6 +62,111 @@ fn asked_for_state(commands: &[Command]) -> bool {
         .any(|command| matches!(command, Command::TodoState { .. }))
 }
 
+fn waiting_snapshot() -> TodoSnapshot {
+    TodoSnapshot {
+        todos: vec![TodoItem {
+            waiting_on: vec!["build-1".into()],
+            ..item("Check build results", "in_progress")
+        }],
+        running_background_tasks: vec!["build-1".into()],
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn running_task_waits_are_silent_and_completion_rechecks_the_same_todo(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, commands) = panel(cx);
+    panel.update(cx, |p, cx| {
+        p.submit_or_queue("build".into(), vec![], false, cx)
+    });
+    drain(&commands);
+    let mut state = waiting_snapshot();
+    for _ in 0..2 {
+        panel.update(cx, turn_done);
+        cx.run_until_parked();
+        assert!(asked_for_state(&drain(&commands)));
+        panel.update(cx, |p, cx| {
+            let before = p.items.to_vec();
+            p.todo_state_received(Some(state.clone()), cx);
+            assert_eq!(p.items.as_slice(), before, "a normal wait is not an alert");
+            assert!(p.input.read(cx).transient_notice().is_none());
+        });
+        assert!(drain(&commands).is_empty(), "do not poke a running task");
+    }
+
+    // The daemon owns the wake. The todo can still name the finished task
+    // when the next turn ends, but the live task list no longer includes it.
+    state.running_background_tasks.clear();
+    panel.update(cx, turn_done);
+    cx.run_until_parked();
+    assert!(asked_for_state(&drain(&commands)));
+    panel.update(cx, |p, cx| p.todo_state_received(Some(state), cx));
+    let prompts = sent(&drain(&commands));
+    assert_eq!(prompts.len(), 1);
+    assert!(is_auto_poke_message(&prompts[0]));
+    assert!(prompts[0].contains("Check build results"));
+}
+
+#[gpui::test]
+fn waiting_does_not_hide_independent_work_or_requests_for_sign_in(cx: &mut gpui::TestAppContext) {
+    let (panel, commands) = panel(cx);
+    panel.update(cx, |p, cx| {
+        p.submit_or_queue("build".into(), vec![], false, cx);
+        turn_done(p, cx);
+    });
+    cx.run_until_parked();
+    drain(&commands);
+    let mut state = waiting_snapshot();
+    state.todos.push(item("Publish docs", "pending"));
+    panel.update(cx, |p, cx| p.todo_state_received(Some(state.clone()), cx));
+    let prompts = sent(&drain(&commands));
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Publish docs"));
+    assert!(!prompts[0].contains("Check build results"));
+
+    state.todos[1].requires_user_auth = Some(jcode_sdk::todo::TodoUserAuth {
+        reason: "Sign in to publish".into(),
+    });
+    panel.update(cx, turn_done);
+    cx.run_until_parked();
+    assert!(asked_for_state(&drain(&commands)));
+    panel.update(cx, |p, cx| {
+        p.todo_state_received(Some(state), cx);
+        assert!(
+            matches!(p.items.last(), Some(Item::Error(text)) if text.contains("Sign in to publish"))
+        );
+    });
+    assert!(sent(&drain(&commands)).is_empty());
+}
+
+#[gpui::test]
+fn manual_poke_reports_a_live_wait_without_an_error_card(cx: &mut gpui::TestAppContext) {
+    let (panel, commands) = panel(cx);
+    panel.update(cx, |p, cx| {
+        assert!(p.handle_slash_command("/poke", cx));
+        assert!(asked_for_state(&drain(&commands)));
+        p.todo_state_received(Some(waiting_snapshot()), cx);
+        assert!(!p.items.iter().any(|item| matches!(item, Item::Error(_))));
+        assert_eq!(
+            p.input.read(cx).transient_notice(),
+            Some("Waiting for background work to finish.")
+        );
+    });
+    assert!(drain(&commands).is_empty());
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    panel.update(cx, turn_done);
+    cx.run_until_parked();
+    assert!(asked_for_state(&drain(&commands)));
+    panel.update(cx, |p, cx| {
+        p.todo_state_received(Some(waiting_snapshot()), cx);
+        assert!(p.input.read(cx).transient_notice().is_none());
+    });
+}
+
 #[gpui::test]
 fn turn_end_fetches_sdk_todo_state_and_sends_the_policy_follow_up(cx: &mut gpui::TestAppContext) {
     let (panel, commands) = panel(cx);

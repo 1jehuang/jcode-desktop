@@ -8,6 +8,12 @@
 use super::*;
 use jcode_sdk::todo::{FollowUpPolicy, TodoSnapshot};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PokeCheck {
+    Automatic,
+    Manual,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct AutoPoke {
     /// Created lazily from `features.auto_poke` so a snapshot restore or a
@@ -16,10 +22,10 @@ pub(super) struct AutoPoke {
     /// Transcript index of the local request that owns this cycle. Todo cards
     /// before it belong to older requests and must not drive a continuation.
     start_index: Option<usize>,
-    /// A turn finished and the follow-up decision has not been taken yet.
-    ready: bool,
-    /// A todo-state request is in flight for this turn boundary.
-    awaiting_state: bool,
+    /// Only an explicit `/poke` needs feedback about routine waits. Carry its
+    /// origin through the asynchronous request, not into subsequent turns.
+    ready: Option<PokeCheck>,
+    awaiting_state: Option<PokeCheck>,
 }
 
 pub(in crate::panel) enum PokeCommand {
@@ -49,13 +55,15 @@ impl AutoPoke {
 
     pub(super) fn start(&mut self, index: usize) {
         self.start_index = Some(index);
-        self.ready = false;
-        self.awaiting_state = false;
+        self.ready = None;
+        self.awaiting_state = None;
     }
 
     pub(super) fn observe(&mut self, event: &ApiEvent) {
         match event {
-            ApiEvent::TurnDone { .. } => self.ready = self.start_index.is_some(),
+            ApiEvent::TurnDone { .. } => {
+                self.ready = self.start_index.map(|_| PokeCheck::Automatic)
+            }
             ApiEvent::Error { .. } | ApiEvent::TurnStopped { .. } => self.stop(),
             ApiEvent::SessionStatus { status, .. }
                 if matches!(status.as_str(), "cancelled" | "canceled" | "disconnected") =>
@@ -69,8 +77,8 @@ impl AutoPoke {
     /// A stop, failure, or cancel ends the cycle until the next local request.
     pub(super) fn stop(&mut self) {
         self.start_index = None;
-        self.ready = false;
-        self.awaiting_state = false;
+        self.ready = None;
+        self.awaiting_state = None;
         if let Some(policy) = &mut self.policy {
             policy.reset_cycle();
         }
@@ -130,13 +138,16 @@ impl Panel {
     /// Turn boundary: ask the harness for the session's todo state.
     pub(super) fn send_auto_poke(&mut self, _cx: &mut Context<Self>) {
         let poke = &mut self.prompt_queue.auto_poke;
-        if !std::mem::take(&mut poke.ready) || poke.start_index.is_none() || poke.awaiting_state {
+        let Some(check) = poke.ready.take() else {
+            return;
+        };
+        if poke.start_index.is_none() || poke.awaiting_state.is_some() {
             return;
         }
         if self.auto_poke_blocked() || !self.prompt_queue.auto_poke.policy().is_enabled() {
             return;
         }
-        self.prompt_queue.auto_poke.awaiting_state = true;
+        self.prompt_queue.auto_poke.awaiting_state = Some(check);
         self.bridge.send(Command::TodoState {
             session_id: self.session_id.clone(),
         });
@@ -149,9 +160,9 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         let poke = &mut self.prompt_queue.auto_poke;
-        if !std::mem::take(&mut poke.awaiting_state) {
+        let Some(check) = poke.awaiting_state.take() else {
             return;
-        }
+        };
         let Some(start) = poke.start_index else {
             return;
         };
@@ -189,7 +200,13 @@ impl Panel {
             });
         }
         if let Some(notice) = decision.notice {
-            self.items.push(Item::Error(notice));
+            if !jcode_desktop_harness::todo_summary::only_waiting_on_live_work(&snapshot) {
+                self.items.push(Item::Error(notice));
+            } else if check == PokeCheck::Manual {
+                self.input.update(cx, |input, cx| {
+                    input.set_transient_notice("Waiting for background work to finish.".into(), cx);
+                });
+            }
         }
         if let Some(follow_up) = decision.follow_up {
             // Keep the cycle state. This is not a new user request.
@@ -238,7 +255,7 @@ impl Panel {
                 self.prompt_queue.auto_poke.policy().enable();
                 if matches!(command, PokeCommand::Trigger) && !self.auto_poke_blocked() {
                     self.prompt_queue.auto_poke.start(self.items.len());
-                    self.prompt_queue.auto_poke.ready = true;
+                    self.prompt_queue.auto_poke.ready = Some(PokeCheck::Manual);
                     self.send_auto_poke(cx);
                     "Auto-poke on. Checking todos now.".to_string()
                 } else {
