@@ -11,6 +11,7 @@ pub mod diff;
 pub mod diff_model;
 pub mod friendly_error;
 pub mod learning;
+pub mod mermaid;
 pub mod pdf_render;
 pub mod platform_dirs;
 pub mod prompt_media;
