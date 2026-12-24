@@ -3,50 +3,55 @@
 
 Inputs are screenshot.py --transcript mermaid --mermaid-source
 assets/previews/mermaid-tall.mmd outputs, neutral-light 1920x1080 and
-neutral-dark 900x1080. Fixed crops deliberately verify actual on-screen text,
-not source strings or internal layout. --self-test requires the oracle to reject
-both clipped bottom nodes and a mismatched diagram background.
+neutral-dark 900x1080. Locate the chart by its painted node fills. Relative
+crops deliberately verify actual on-screen text, not source strings or layout
+metadata. --self-test rejects missing labels and a mismatched background.
 """
 import argparse
+from io import BytesIO
 import json
 from pathlib import Path
-import re
 import subprocess
-import tempfile
 
 from PIL import Image, ImageDraw
+from mermaid_preview_acceptance import diagram_pixels
 
-LABELS = [
-    ("Start with an idea", (367, 210, 523, 239), r"start with an idea"),
-    ("Make a plan", (389, 298, 490, 327), r"make [a&] plan"),
-    ("Build it", (403, 386, 481, 415), r"build it"),
-    ("Does it work?", (383, 522, 498, 551), r"does it work\?"),
-    ("Ship it", (315, 665, 388, 693), r"ship it"),
-    ("Improve it", (459, 665, 556, 693), r"improve it"),
+# Both windows have room for the same natural fit. The transcript origin
+# changes with the sidebar, window width, and available reading column.
+NODES = [
+    ("Start with an idea", (56, 3, 240, 33)),
+    ("Make a plan", (91, 67, 206, 96)),
+    ("Build it", (98, 132, 199, 160)),
+    ("Does it work?", (88, 207, 209, 231)),
+    ("Improve it", (8, 300, 131, 328)),
+    ("Ship it", (176, 300, 280, 328)),
+]
+CAPTIONS = [
+    ("Not yet", (-14, 263, 63, 278)),
+    ("Yes", (252, 263, 293, 278)),
 ]
 
 
-def verify(image, scratch):
-    image = image.convert("RGB")
+def verify(image, origin):
+    left, top, right, _ = origin
     # These points are empty canvas and empty transcript at the same height.
-    # The previous hard-coded dark image would fail this in the light theme.
-    canvas = image.getpixel((300, 200))
-    transcript = image.getpixel((700, 200))
+    canvas = image.getpixel((left, top + 50))
+    transcript = image.getpixel((right + 50, top + 50))
     assert canvas == transcript, ("canvas does not follow transcript palette", canvas, transcript)
     observed = {}
-    for index, (label, bounds, pattern) in enumerate(LABELS):
-        crop = image.crop(bounds)
+    for label, (x, y, end_x, end_y) in NODES + CAPTIONS:
+        crop = image.crop((left + x, top + y, left + end_x, top + end_y))
         crop = crop.resize((crop.width * 4, crop.height * 4))
-        path = scratch / f"label-{index}.png"
-        crop.save(path)
+        buffer = BytesIO()
+        crop.save(buffer, format="PNG")
         text = subprocess.run(
-            ["tesseract", str(path), "stdout", "--psm", "7"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip()
-        assert re.search(pattern, text.lower()), ("missing or clipped visible label", label, text)
+            ["tesseract", "stdin", "stdout", "--psm", "7"], input=buffer.getvalue(),
+            check=True, capture_output=True, timeout=10,
+        ).stdout.decode().strip()
+        assert label.lower() == text.lower(), ("missing or clipped visible label", label, text)
         observed[label] = text
-    return {"visible_nodes": len(observed), "labels": observed, "canvas_rgb": canvas,
-            "transcript_rgb": transcript}
+    return {"visible_nodes": len(NODES), "visible_captions": len(CAPTIONS),
+            "labels": observed, "canvas_rgb": canvas, "transcript_rgb": transcript}
 
 
 def main():
@@ -56,27 +61,29 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     results = {}
-    # Keep all generated files beside the requested screenshot artifacts.
-    with tempfile.TemporaryDirectory(prefix="native-mermaid-ocr-", dir=args.light.parent) as tmp:
-        scratch = Path(tmp)
-        for name, path, expected_size in (("light", args.light, (1920, 1080)),
-                                           ("dark", args.dark, (900, 1080))):
-            image = Image.open(path).convert("RGB")
-            assert image.size == expected_size, (name, image.size, expected_size)
-            results[name] = verify(image, scratch)
-            if args.self_test:
-                clipped = image.copy()
-                ImageDraw.Draw(clipped).rectangle((290, 640, 595, 710),
-                                                  fill=image.getpixel((700, 200)))
-                mismatched = image.copy()
-                mismatched.putpixel((300, 200), (255, 0, 255))
-                for label, invalid in (("clipped_bottom", clipped), ("wrong_palette", mismatched)):
-                    try:
-                        verify(invalid, scratch)
-                    except AssertionError:
-                        results[name][f"rejects_{label}"] = True
-                    else:
-                        raise AssertionError(f"oracle incorrectly accepted {name}/{label}")
+    for name, path, expected_size in (("light", args.light, (1920, 1080)),
+                                      ("dark", args.dark, (900, 1080))):
+        image = Image.open(path).convert("RGB")
+        assert image.size == expected_size, (name, image.size, expected_size)
+        bounds = diagram_pixels(image).bounds
+        results[name] = verify(image, bounds)
+        if args.self_test:
+            left, top, right, bottom = bounds
+            paper = results[name]["transcript_rgb"]
+            clipped = image.copy()
+            ImageDraw.Draw(clipped).rectangle((left, bottom - 40, right, bottom), fill=paper)
+            missing = image.copy()
+            ImageDraw.Draw(missing).rectangle((left - 18, top + 262, left + 65, top + 280), fill=paper)
+            mismatched = image.copy()
+            mismatched.putpixel((left, top + 50), (255, 0, 255))
+            for label, invalid in (("clipped_bottom", clipped), ("missing_caption", missing),
+                                   ("wrong_palette", mismatched)):
+                try:
+                    verify(invalid, bounds)
+                except AssertionError:
+                    results[name][f"rejects_{label}"] = True
+                else:
+                    raise AssertionError(f"oracle incorrectly accepted {name}/{label}")
     print(json.dumps(results, indent=2))
 
 

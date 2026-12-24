@@ -1,5 +1,9 @@
 ## What's new
 
+### Unreleased
+
+- Click a node or line in a Mermaid flowchart to highlight connections, copy a label, or zoom in without leaving the conversation. Labels wrap to fit narrow panels.
+
 ### Jcode Desktop 0.9.0
 
 #### Fixes

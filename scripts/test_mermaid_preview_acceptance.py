@@ -13,7 +13,7 @@ from mermaid_preview_acceptance import diagram_pixels, restored
 
 def fixture(bounds=(300, 200, 700, 300)):
     image = Image.new("RGB", (1000, 700), (37, 34, 31))
-    ImageDraw.Draw(image).rectangle(bounds, fill=(48, 43, 39))
+    ImageDraw.Draw(image).rectangle(bounds, fill=(23, 40, 61))
     return image
 
 
@@ -22,7 +22,7 @@ class MermaidPixelsTests(unittest.TestCase):
         image = Image.new("RGB", (1440, 1000), (37, 34, 31))
         draw = ImageDraw.Draw(image)
         for left, right in ((248, 342), (378, 480), (591, 685), (744, 838)):
-            draw.rectangle((left, 139, right, 189), fill=(48, 43, 39))
+            draw.rectangle((left, 139, right, 189), fill=(23, 40, 61))
         draw.rounded_rectangle((236, 322, 1427, 370), radius=16, fill=(48, 43, 39))
         actual = diagram_pixels(image)
         self.assertEqual(actual.bounds, (248, 139, 839, 190))
@@ -32,7 +32,7 @@ class MermaidPixelsTests(unittest.TestCase):
         image = Image.new("RGB", (1440, 1000), (48, 43, 39))
         draw = ImageDraw.Draw(image)
         draw.rectangle((276, 70, 1426, 896), fill=(37, 34, 31))
-        draw.rectangle((302, 206, 889, 256), fill=(48, 43, 39))
+        draw.rectangle((302, 206, 889, 256), fill=(237, 245, 255))
         actual = diagram_pixels(image)
         self.assertEqual(actual.bounds, (302, 206, 890, 257))
         self.assertEqual(actual.point, (596, 231))
@@ -60,8 +60,8 @@ class MermaidPixelsTests(unittest.TestCase):
     def test_header_and_composer_matching_colors_are_excluded(self):
         image = fixture()
         draw = ImageDraw.Draw(image)
-        draw.rectangle((280, 0, 975, 105), fill=(48, 43, 39))
-        draw.rectangle((280, 590, 975, 699), fill=(48, 43, 39))
+        draw.rectangle((280, 0, 975, 105), fill=(23, 40, 61))
+        draw.rectangle((280, 590, 975, 699), fill=(23, 40, 61))
         self.assertTrue(restored(diagram_pixels(fixture()), diagram_pixels(image)))
 
 
@@ -128,6 +128,10 @@ class MermaidArgumentsTests(unittest.TestCase):
         with patch.object(screenshot.shutil, "which", return_value=None):
             self.assert_rejected(["--mermaid-interact", "--transcript", "mermaid"],
                                  "mermaid-interact requires xdotool")
+
+    def test_uses_the_default_flowchart_for_node_and_wire_clicks(self):
+        self.assert_rejected(["--mermaid-interact", "--transcript", "mermaid",
+                              "--mermaid-source", "other.mmd"], "built-in flowchart")
 
 
 if __name__ == "__main__":

@@ -51,6 +51,28 @@ video can be up to **16 MiB**. Desktop recognizes MP4, M4V, MOV, WebM, MKV,
 AVI, MPEG/MPG, 3GP, FLV, and WMV. Model support varies by format. Larger or
 unreadable videos show a notice and are not attached.
 
+## Explore a Mermaid flowchart
+
+In a chat or Markdown document, select a node to highlight its connections.
+Select a line or its caption to see the endpoints and direction. You can also
+focus a diagram control with Tab and activate it with Enter.
+
+- **Copy** copies the original label without display line breaks. For a line
+  with no label it copies the connected steps, for example `Build → Test`.
+  Click the selection again or click empty space to clear it. **Copy source**
+  then copies the whole diagram definition.
+- **Zoom** enlarges the selection, or the center of the chart if nothing is
+  selected. Pinch or use Ctrl+scroll to zoom under the pointer. Drag or scroll
+  to pan while zoomed. **Fit** returns to the overview and leaves the selection
+  intact. At Fit, scrolling moves the conversation or document again.
+- Click empty space with nothing selected to toggle full column width. When
+  you resize a panel, the chart can wrap labels or change orientation to fit.
+
+Use a `mermaid` or `mmd` code fence with a `flowchart` or `graph` definition.
+While the fence is streaming, or if the renderer cannot draw it, the code
+remains selectable. Other Mermaid families such as sequence diagrams still
+support the usual inline zoom and pan, without individual node controls.
+
 ## Agent-created document panels
 
 Ask your agent to open a document with the `panel` tool. `action: "spawn"` (the

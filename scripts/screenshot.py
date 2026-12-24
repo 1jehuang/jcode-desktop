@@ -96,7 +96,7 @@ def main():
     parser.add_argument("--image-cache-interact", action="store_true",
                         help="verify distinct pasted/transcript images and repeated stable image frames (GTK3 required)")
     parser.add_argument("--mermaid-interact", action="store_true",
-                        help="click a Mermaid diagram, verify enlargement, and dismiss by Escape and Close")
+                        help="verify Form node and route selection, inline zoom, pan, Fit and expansion")
     parser.add_argument("--responsive-interact", action="store_true",
                         help="verify compact navigation, sidebar drawer, panel focus and native resizing")
     parser.add_argument("--roller-interact", action="store_true",
@@ -410,6 +410,8 @@ def main():
         if not shutil.which("xdotool"):
             parser.error("image-cache-interact requires xdotool")
     if args.mermaid_interact:
+        if args.mermaid_source is not None:
+            parser.error("mermaid-interact uses the built-in flowchart, not --mermaid-source")
         if (args.transcript != "mermaid" or args.panels != 1
                 or args.fresh_interact or args.html_interact or args.image_interact
                 or args.history_interact or args.learn_stage is not None

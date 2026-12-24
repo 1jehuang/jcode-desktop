@@ -1,63 +1,77 @@
-# Native Mermaid transcript rendering
+# Native Mermaid rendering
 
-Mermaid fences now use mmdr's optional `scene` API and paint cached GPUI vector
-paths directly into the transcript. Inline rendering does not construct an
-`Image`, request image decoding, or allocate a bitmap. Text is represented by
-shaped glyph outlines, so labels and curves remain vector geometry at display
-scale. Glyph outlines are not selectable transcript text.
+Desktop draws flowcharts directly in the Markdown column, with the same Form
+engine as Jcode Mobile (iPhone and Android) and the TUI. It does not rasterize
+the diagram or load a browser. See [Explore a Mermaid flowchart](desktop-guide.md#explore-a-mermaid-flowchart)
+for the gestures and copy behavior.
 
-## Pipeline
+## From a fence to an interactive chart
 
-1. Parse source and generate an mmdr `Scene` using the selected semantic palette.
-2. Tessellate native paths once and cache by source and effective diagram theme.
-3. Lay out at intrinsic dimensions, shrinking proportionally for transcript width
-   or a 520 logical-pixel height ceiling. Never upscale small diagrams.
-4. Transform and paint paths inside the actual canvas and transcript clip.
+1. Markdown keeps an open `mermaid` or `mmd` fence as selectable code. The same
+   source stays available for pending, rejected or oversized diagrams. The
+   input limit is the shared `form_mermaid::MAX_INPUT` (16 KiB). Unsupported
+   syntax or non-ASCII flowchart labels are not silently rewritten.
+2. A visible paint requests layout after the frame. Measuring offscreen history
+   never starts a renderer. A 16-entry cache shares pending work, successful
+   geometry and rejections by exact source and renderer. One background job at
+   a time bounds evaluator memory. The Form program and checked scene decoder
+   come from the pinned Jcode checkout's `vendor/form-mermaid`. The host prints
+   its bundled notice with `jcode-desktop --form-mermaid-license`.
+3. `jcode-desktop-model/src/mermaid/flow.rs` adapts Mobile's layout. It keeps
+   the original routes, tries several text widths and can transpose the graph
+   if doing so significantly improves readability. The column, reader height
+   and font size determine the fit, not the visible slice of a scrolling row.
+   The plot uses at most 520 logical pixels of height at Fit.
+4. GPUI paints paths, arrowheads and shapes in the current light or dark
+   palette. Each visible node and connection is an accessible control. Hit
+   testing uses the same zoomed, panned geometry as painting. It checks the
+   actual line segments, not a return route's enclosing rectangle.
+5. Each mounted occurrence owns its selection and camera. A changed layout
+   resets the camera to Fit but keeps the selected Form ID. Repainting,
+   appending text or showing the same graph in another panel does not change
+   the selection. `InlineImage` shares the existing Desktop gesture and scroll
+   policy, with up to 12× zoom for flowcharts and 4× for other media.
 
-The palette uses the selected theme rather than intermediate animation frames,
-so switching appearance does not trigger sixteen expensive diagram rebuilds.
-The forced dark canvas and decorative image frame are removed.
+Other recognized families (such as sequence, state and pie diagrams) retain
+Desktop's mmdr vector path. It normalizes SVG through usvg into scene commands,
+including outlined text, and tessellates them for GPUI. These scenes are
+cached per effective theme. They support inline gestures, not individual
+flowchart targets. A rejected flowchart never goes through this second engine.
 
-The upstream scene implementation currently normalizes mmdr's existing SVG output
-with usvg. It does not yet emit scene primitives directly from layout. This is an
-explicit implementation boundary, not an SVG-to-bitmap path. The typed scene API
-allows that intermediary to be removed upstream without changing this consumer.
+## Reproduce the checks
 
-## Scope and fidelity
-
-The native renderer retains path fill rules and shaped glyph holes. It supports
-solid fills, horizontal two-stop linear gradients, and arbitrary vector clipping
-(including curved clips and fill-rule holes). GPUI lacks offscreen
-vector group compositing, so translucent groups use per-primitive opacity and
-multiply groups use ordinary source-over. This can differ from SVG where
-translucent shapes overlap, notably in some chart types. Unsupported effects
-return to the existing text representation rather than silently using a bitmap.
-
-Click-to-enlarge still uses the existing media viewer. Its SVG is generated lazily
-on a click, not for inline rendering. Changing that viewer is separate from the
-native transcript path.
-
-## Reproduction and checks
-
-`assets/previews/mermaid-tall.mmd` preserves the original tall six-node diagram.
-The isolated screenshot harness accepts `--mermaid-source` with `--transcript
-mermaid` so vertical, horizontal, and custom diagrams use the production path.
+Use fresh artifact names. The offline harness starts the real Desktop binary
+on a private Xvfb display. Build the paired host and UI plugin first.
 
 ```sh
-cargo test -p jcode-desktop-ui --lib mermaid -- --test-threads=1
-python3 scripts/screenshot.py target/mermaid-native-light.png \
-  --transcript mermaid --mermaid-source assets/previews/mermaid-tall.mmd \
-  --theme neutral-light --size 1920x1080
-python3 scripts/screenshot.py target/mermaid-native-dark.png \
-  --no-build --transcript mermaid --mermaid-source assets/previews/mermaid-tall.mmd \
-  --theme neutral-dark --size 900x1080
+justrust test --locked -p jcode-desktop-model mermaid
+justrust test --locked -p jcode-desktop-ui --lib mermaid -- --test-threads=1
+justrust build --locked -p jcode-desktop -p jcode-desktop-ui
+python3 scripts/screenshot.py target/form-light.png --no-build --transcript mermaid \
+  --mermaid-source assets/previews/mermaid-tall.mmd --theme neutral-light --size 1920x1080
+python3 scripts/screenshot.py target/form-dark.png --no-build --transcript mermaid \
+  --mermaid-source assets/previews/mermaid-tall.mmd --theme neutral-dark --size 900x1080
+python3 scripts/accept-native-mermaid.py target/form-light.png target/form-dark.png --self-test
+python3 scripts/screenshot.py target/form-input.png --no-build --transcript mermaid --mermaid-interact
+python3 scripts/screenshot.py target/form-input-light.png --no-build --transcript mermaid \
+  --mermaid-interact --theme neutral-light
+python3 scripts/accept-mermaid.py --output-dir target/form-reload
 ```
 
-The GPUI integration tests feed streamed assistant events into a real workspace,
-assert the native canvas exists, and compare its actual bounds to the intrinsic
-scene dimensions across narrow, wide, and resized transcript layouts.
+The tall fixture checks six node labels and two branch captions with Tesseract
+and compares the empty canvas with the surrounding transcript. The negative
+controls erase the final nodes, remove a caption and change the canvas color.
+The default horizontal fixture exercises selection, deselection, zoom, pan,
+Fit and inline expansion. The reload test sends Ctrl+R twice, checks actual
+plugin activations and compares the same diagram region after each swap.
+It uses the prebuilt plugin rather than compiling inside the isolated display.
+GPUI tests additionally cover streamed messages, read-only Markdown, keyboard
+activation, clipboard contents, resizing, pinch events and composer focus.
 
-## Verified result (2026-09-07)
+## Original scene renderer results (2026-09-07)
+
+These measurements predate the Form flowchart path and describe the earlier
+mmdr fixtures and sizing policy.
 
 - Pinned upstream scene API: `3726ccbffe0e8032361eb9668694b24f77858060`.
 - `cargo test -p jcode-desktop-ui --lib mermaid -- --test-threads=1`:

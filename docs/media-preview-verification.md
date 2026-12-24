@@ -1,36 +1,35 @@
-# Media preview overlays
+# Inline media and image previews
 
-Click a transcript image or a rendered Mermaid diagram to open the panel's media
-viewer. The viewer keeps the transcript mounted behind it, preserving its scroll
-position and the composer draft. Escape, Close, or clicking the overlay's outer
-padding dismisses it and returns keyboard focus to the composer. Clicking or
-dragging inside the image viewport keeps the viewer open.
+Transcript images and [Mermaid diagrams](native-mermaid-rendering.md) expand
+in place. Pinch or Ctrl+scroll zooms around the pointer. Drag or scroll to pan
+while zoomed. At Fit, ordinary scrolling belongs to the transcript. Click an
+image to toggle expansion. In a Form flowchart, click a node or line to inspect
+it, or click unselected blank space to toggle expansion. **Fit** undoes both
+zoom and expansion without clearing a flowchart selection.
 
-The toolbar provides zoom out, Fit, and zoom in. Zoom ranges from the fitted view
-(100%) to 400%. Pinch or Ctrl+scroll zooms around the pointer. Toolbar zoom stays
-centered on the viewport, including at the 400% limit. Drag or two-finger scroll
-to pan, including diagonally. Double-click toggles between 200% and Fit.
-Opening another preview resets zoom and scrolling. Mermaid previews reuse the
-rendered SVG rather than re-parsing the source or opening an external browser.
-Incomplete diagrams retain their non-interactive fallback until they render.
+The separate image pane can open a window-sized image viewer. Escape, Close,
+or clicking the outer padding dismisses that viewer and returns keyboard focus
+to the composer. These overlay controls do not apply to inline diagrams.
 
 ## Checks
 
-- `cargo test -p jcode-desktop-ui --lib preview -- --test-threads=1`
+- `justrust test --locked -p jcode-desktop-ui --lib preview -- --test-threads=1`
   exercises image and streamed Mermaid clicks, zoom controls, both scroll axes,
   Escape and Close, draft protection, restored focus, and transcript position.
-- `python3 scripts/screenshot.py target/ui-review.png` builds and renders the
-  real application on an isolated Xvfb display.
+- `justrust build --locked -p jcode-desktop -p jcode-desktop-ui` builds the
+  application and the matching UI plugin for offline Xvfb checks. Use fresh
+  output names for each run.
 - `python3 scripts/screenshot.py target/media-image-acceptance.png --no-build --transcript image --image-interact`
-  checks real image enlargement, safe image clicks, Ctrl+wheel zoom, drag pan,
-  double-click Fit, and Escape with native input and pixel assertions.
+  checks repeated inline enlargement and collapse, Ctrl+wheel zoom, drag pan,
+  stable frames and a single image decode.
 - `python3 scripts/screenshot.py target/mermaid-preview-acceptance.png --no-build --transcript mermaid --mermaid-interact`
-  checks rendered diagram pixels after native open, zoom, Fit, Escape, Close,
-  and repeated opening. Each interaction leaves a screenshot artifact. Use a
-  fresh output filename for repeated runs.
+  checks native node and wire selection, deselection, anchored wheel zoom,
+  two-axis drag and scroll pan, Fit and inline expansion. Repeat with
+  `--theme neutral-light` to exercise both palettes.
 - `python3 -m unittest discover -s scripts -p 'test_mermaid_preview_acceptance.py'`
-  verifies that the visual oracle rejects unchanged, missing, and displaced
-  diagrams and locates the actual toolbar controls.
+  checks the pixel masks, initial frame readiness and fixture constraints.
+
+## Historical overlay verification
 
 The pre-change binary failed the native diagram-click check with unchanged
 119,983 diagram pixels. The updated viewer produced 236,696 fitted pixels and

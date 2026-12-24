@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Accept Mermaid rendering across two real UI hot reloads on private Xvfb.
 
-Uses the existing target/debug host and UI plugin. It does not run an initial
-build itself. Ctrl+R intentionally exercises the application's real rebuild and
-reload action. Artifacts include three screenshots plus app/Xvfb logs.
+Uses the existing target/debug host and UI plugin. Ctrl+R exercises the real
+reload path with a no-op compiler shim: build the matching pair first.
+Artifacts include three screenshots plus app/Xvfb logs.
 """
 import argparse
 import os
@@ -15,6 +15,7 @@ import tempfile
 import time
 
 from PIL import Image, ImageChops, ImageStat
+from mermaid_preview_acceptance import diagram_pixels
 from screenshot import isolated_env
 
 
@@ -72,9 +73,7 @@ def comparison(reference_path, actual_path, crop):
     )
     pixels = reference.width * reference.height
 
-    # Mermaid's full-color image should have meaningful chroma. A stretched
-    # tab emoji occupying the diagram rectangle changes both this count and the
-    # exact crop by far more than the small tolerance below.
+    # Track colored ink as well as raw pixel differences across UI generations.
     def colorful(image):
         raw = image.tobytes()
         return sum(
@@ -103,8 +102,7 @@ def main():
     parser.add_argument("--plugin", type=Path, default=repo / "target/debug/libjcode_desktop_ui.so")
     parser.add_argument("--output-dir", type=Path, default=repo / "target/accept-mermaid")
     parser.add_argument("--size", default="1500x950")
-    parser.add_argument("--crop", default="300,80,1450,850",
-                        help="stable transcript crop as left,top,right,bottom")
+    parser.add_argument("--crop", help="override the diagram crop as left,top,right,bottom")
     parser.add_argument("--max-changed", type=float, default=0.005,
                         help="maximum changed-pixel fraction after each reload")
     parser.add_argument("--max-color-delta", type=float, default=0.01,
@@ -115,7 +113,7 @@ def main():
         width, height = (int(part) for part in args.size.split("x"))
     except ValueError:
         parser.error("size must be WIDTHxHEIGHT")
-    crop = parse_crop(args.crop, width, height)
+    crop = parse_crop(args.crop, width, height) if args.crop else None
     for tool in ("Xvfb", "openbox", "xdotool", "import"):
         if not shutil.which(tool):
             parser.error(f"missing required tool: {tool}")
@@ -139,6 +137,9 @@ def main():
         cargo_shim.chmod(0o700)
         env.update({
             "CARGO": str(cargo_shim),
+            # The host now defaults to the linked UI until an explicit reload.
+            # Start on the plugin so both subsequent Ctrl+R swaps are tested.
+            "JCODE_DESKTOP_STARTUP_REBUILD": "1",
             "TMPDIR": str(root / "tmp"),
             "JCODE_DESKTOP_SCREENSHOT_TRANSCRIPT": "mermaid",
             "JCODE_DESKTOP_SCREENSHOT_PANELS": "1",
@@ -197,6 +198,13 @@ def main():
 
                 paths = [output / "generation-0.png", output / "generation-1.png", output / "generation-2.png"]
                 capture(paths[0], env, root)
+                with Image.open(paths[0]) as frame:
+                    left, top, right, bottom = diagram_pixels(frame).bounds
+                    if crop is None:
+                        # Include the loop above the nodes and the toolbar below.
+                        # Freeze this crop so a displaced chart fails the comparison.
+                        crop = (max(0, left - 24), max(0, top - 59),
+                                min(width, right + 38), min(height, bottom + 60))
                 evidence = []
                 for generation in (1, 2):
                     subprocess.run(
@@ -210,6 +218,8 @@ def main():
                     )
                     time.sleep(2)
                     capture(paths[generation], env, root)
+                    with Image.open(paths[generation]) as frame:
+                        diagram_pixels(frame)
                     result = comparison(paths[0], paths[generation], crop)
                     evidence.append(result)
                     if result["changed_fraction"] > args.max_changed:
