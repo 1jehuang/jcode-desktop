@@ -782,7 +782,44 @@ mod tests {
             before.size
         );
         let fitted_viewport = vcx.debug_bounds("inline-image-viewport").unwrap();
-        vcx.simulate_click(fitted_viewport.center(), gpui::Modifiers::default());
+        // Copy a wire's endpoints, then a node label, via the real viewport.
+        let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let center = vcx.debug_bounds(selector).expect(selector).center();
+            vcx.simulate_click(center, gpui::Modifiers::default());
+            vcx.run_until_parked();
+        };
+        for (target, expected) in [
+            ("md-mermaid-edge-0", "Start → Done"),
+            ("md-mermaid-node-1", "Done"),
+        ] {
+            click(vcx, target);
+            click(vcx, "md-mermaid-copy");
+            assert_eq!(
+                vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                    .as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                vcx.debug_bounds("inline-image-viewport"),
+                Some(fitted_viewport)
+            );
+        }
+        click(vcx, "md-mermaid-zoom");
+        assert_eq!(
+            vcx.debug_bounds("inline-image-viewport"),
+            Some(fitted_viewport)
+        );
+        let enlarged = vcx
+            .debug_bounds("md-mermaid-node-1")
+            .expect("zoom keeps selection visible");
+        assert!(fitted_viewport.contains(&enlarged.center()));
+        click(vcx, "inline-image-fit");
+        click(vcx, "md-mermaid-node-1");
+        // The center is now a wire. Click blank paper to expand in place.
+        vcx.simulate_click(
+            fitted_viewport.origin + gpui::point(px(5.), px(5.)),
+            gpui::Modifiers::default(),
+        );
         vcx.run_until_parked();
         assert!(
             vcx.debug_bounds("inline-image-viewport")

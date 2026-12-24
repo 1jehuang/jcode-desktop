@@ -1,4 +1,5 @@
-//! Native GPUI painting for mmdr's backend-neutral vector scenes.
+//! Native GPUI painting. Form flowcharts use the interactive `form` module.
+//! Other diagram families keep Desktop's existing mmdr vector scenes.
 //!
 //! There is no image primitive, pixel buffer, SVG decoder, or texture cache in
 //! this module. The upstream scene normalizes geometry and outlines text. We
@@ -10,6 +11,8 @@
 //! overlapping translucent groups (not geometry). Clips intersect tessellated
 //! geometry directly. Unsupported nonhorizontal/multistop gradients return
 //! errors, never bitmaps.
+pub(crate) mod form;
+
 use std::sync::Arc;
 
 use gpui::{

@@ -1,6 +1,9 @@
 //! Stateful, bounded image gestures shared by inline transcript attachments.
 //! State is scoped to the mounted row and image identity, not the panel ABI.
+mod flowchart;
+
 use crate::theme::Theme;
+use flowchart::Flowchart;
 use gpui::{
     App, ClickEvent, Context, CursorStyle, Image, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render, RenderOnce,
@@ -16,10 +19,11 @@ pub(crate) type FitScroll = Rc<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App)>
 enum Media {
     Image(Arc<Image>),
     Diagram(Arc<crate::native_mermaid::NativeMermaid>),
+    Flowchart(Flowchart),
 }
 
 impl Media {
-    fn element(&self) -> gpui::AnyElement {
+    fn element(&self, cx: &mut Context<ImageView>) -> gpui::AnyElement {
         match self {
             Self::Image(image) => img(crate::image_cache::source(image.clone()))
                 .absolute()
@@ -30,6 +34,7 @@ impl Media {
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
             Self::Diagram(diagram) => diagram.viewport_element(),
+            Self::Flowchart(chart) => chart.element(cx),
         }
     }
 }
@@ -110,9 +115,11 @@ impl RenderOnce for InlineImage {
         let state = window.use_keyed_state(self.key, cx, |_, _| ImageView {
             fit_size: self.fit_size.unwrap_or_else(|| match &self.media {
                 Media::Image(image) => inline_fit_size(image),
-                Media::Diagram(_) => unreachable!("diagram fit size is explicit"),
+                Media::Diagram(_) | Media::Flowchart(_) => {
+                    unreachable!("diagram fit size is explicit")
+                }
             }),
-            media: self.media,
+            media: self.media.clone(),
             metadata: self.metadata.clone(),
             fit_scroll: self.fit_scroll.clone(),
             on_gesture: self.on_gesture.clone(),
@@ -125,6 +132,9 @@ impl RenderOnce for InlineImage {
         });
         // Refresh metadata and callbacks without losing the row's zoom or expansion.
         state.update(cx, |state, _| {
+            if let Media::Flowchart(chart) = self.media {
+                state.reflow(chart.fit);
+            }
             state.metadata = self.metadata;
             state.fit_scroll = self.fit_scroll;
             state.on_gesture = self.on_gesture;
@@ -184,7 +194,12 @@ impl ImageView {
         if !zoom.is_finite() {
             return;
         }
-        let zoom = zoom.clamp(1.0, 4.0);
+        let max = if matches!(self.media, Media::Flowchart(_)) {
+            flowchart::MAX_ZOOM
+        } else {
+            4.0
+        };
+        let zoom = zoom.clamp(1.0, max);
         let ratio = zoom / self.zoom;
         let anchor = position - self.scroll.bounds().origin;
         let offset = self.scroll.offset() * ratio + anchor * (1.0 - ratio);
@@ -197,10 +212,11 @@ impl ImageView {
 impl Render for ImageView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _render_scope = crate::render_stats::scope("ImageView");
+        let flow = matches!(self.media, Media::Flowchart(_));
         div()
             .relative()
             .w(px(self.fit_size.0))
-            .when(self.expanded, |view| view.w_full())
+            .when(self.expanded || flow, |view| view.w_full())
             .max_w_full()
             .flex()
             .flex_col()
@@ -211,6 +227,9 @@ impl Render for ImageView {
                     .debug_selector(|| "inline-image-viewport".into())
                     .relative()
                     .w_full()
+                    .when(flow && !self.expanded, |view| {
+                        view.w(px(self.fit_size.0)).max_w_full()
+                    })
                     .aspect_ratio(self.fit_size.0 / self.fit_size.1)
                     .rounded_md()
                     .flex_none()
@@ -302,9 +321,10 @@ impl Render for ImageView {
                             if let Some(begin) = &this.on_gesture {
                                 begin(window, cx);
                             }
-                            this.expanded = !this.expanded;
-                            this.zoom = 1.0;
-                            this.scroll.set_offset(Point::default());
+                            if !this.select_at(event.position()) {
+                                this.expanded = !this.expanded;
+                                this.reset_view();
+                            }
                         }
                         this.drag = None;
                         cx.notify();
@@ -323,7 +343,7 @@ impl Render for ImageView {
                                     .top_0()
                                     .left_0()
                                     .size_full()
-                                    .child(self.media.element()),
+                                    .child(self.media.element(cx)),
                             ),
                     )
                     .child({
@@ -376,8 +396,11 @@ impl Render for ImageView {
                         .size_full()
                     }),
             )
+            .when_some(self.flowchart_toolbar(cx), |view, toolbar| {
+                view.child(toolbar)
+            })
             .when(
-                self.metadata.is_some() || self.expanded || self.zoom > 1.0,
+                !flow && (self.metadata.is_some() || self.expanded || self.zoom > 1.0),
                 |view| {
                     view.child(
                         div()

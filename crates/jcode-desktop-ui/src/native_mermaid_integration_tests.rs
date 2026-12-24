@@ -4,6 +4,10 @@
 use gpui::{Bounds, Pixels, px};
 use jcode_sdk::ApiEvent;
 
+// GPUI debug selectors take static strings. The longest fixture has 21 nodes.
+static NODES: std::sync::LazyLock<[String; 21]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|id| format!("md-mermaid-node-{id}")));
+
 const IDEA_FLOWCHART: &str = "flowchart TD\n\
     A[Start with an idea] --> B[Make a plan] --> C[Build it] --> D{Does it work?}\n\
     D -->|Not yet| E[Improve it]\n\
@@ -61,9 +65,25 @@ fn stream_and_resize(
             );
         });
         vcx.run_until_parked();
+        if text != "\n```" {
+            assert!(vcx.debug_bounds("md-mermaid-native").is_none());
+            assert!(
+                vcx.debug_bounds("code-copy").is_some(),
+                "unfinished fences are literal code"
+            );
+        }
     }
 
-    let (natural_width, natural_height) = crate::markdown::mermaid_natural_size(source);
+    let graph = jcode_desktop_model::mermaid::Graph::layout(source).expect("Form fixture");
+    let count = graph
+        .fit(jcode_desktop_model::mermaid::Space {
+            width: 640.,
+            height: 520.,
+            body: 14.,
+        })
+        .scene
+        .nodes
+        .len();
     widths
         .iter()
         .map(|&width| {
@@ -86,34 +106,20 @@ fn stream_and_resize(
             assert_contains(frame, canvas, "all native content fits the Mermaid frame");
             assert_contains(response, frame, "Mermaid fits its assistant response");
 
-            // Independent layout oracle: shrink for available width or the chat
-            // height ceiling, but never stretch a naturally small diagram.
-            let scale = (f32::from(frame.size.width) / natural_width)
-                .min(520. / natural_height)
-                .min(1.);
-            assert!(
-                (canvas.size.width - px(natural_width * scale)).abs() <= px(1.),
-                "unexpected canvas width at window {width}: {canvas:?}, natural={natural_width}x{natural_height}"
-            );
-            // Layout snaps the narrow fitted width to device pixels before
-            // applying aspect ratio. For very tall diagrams a subpixel width
-            // adjustment becomes several vertical pixels, so derive height
-            // from the actual width rather than loosening aspect-ratio checks.
-            let fitted_height = f32::from(canvas.size.width) * natural_height / natural_width;
-            assert!(
-                (canvas.size.height - px(fitted_height)).abs() <= px(1.),
-                "aspect ratio or height changed at window {width}: {canvas:?}, natural={natural_width}x{natural_height}"
-            );
-            assert!(canvas.size.width <= px(natural_width + 1.));
-            assert!(canvas.size.height <= px(natural_height.min(520.) + 1.));
+            // A responsive fit may change orientation or wrap text. All Form
+            // nodes must stay inside that fit, including the final ones.
+            assert!(canvas.size.height <= px(521.));
+            for id in 0..count {
+                let node = vcx.debug_bounds(&NODES[id])
+                    .unwrap_or_else(|| panic!("missing Form node {id} in {canvas:?}"));
+                assert_contains(canvas, node, "node control fits the native diagram");
+            }
+            assert!(vcx.debug_bounds("code-copy").is_none());
             assert!(
                 (frame.size.height - canvas.size.height - px(32.)).abs() <= px(1.),
-                "the transcript reserves only canvas height plus the shared image footer: {frame:?} / {canvas:?}"
+                "only canvas and toolbar reserve row height: {frame:?} / {canvas:?}"
             );
-            eprintln!(
-                "native Mermaid at window {width}: natural={natural_width}x{natural_height}, frame={:?}, canvas={:?}",
-                frame.size, canvas.size
-            );
+            eprintln!("Form Mermaid at {width}: frame={:?}, canvas={:?}", frame.size, canvas.size);
             DiagramBounds { frame, canvas }
         })
         .collect()
@@ -140,12 +146,10 @@ fn native_mermaid_small_diagram_keeps_natural_size_without_giant_frame(
 ) {
     let source = "flowchart TD\nA[Hi]";
     let sizes = stream_and_resize(cx, source, &[800., 1600., 1000.]);
-    let (natural_width, natural_height) = crate::markdown::mermaid_natural_size(source);
-    assert!(natural_height < 300., "fixture must be naturally compact");
-    for size in sizes {
-        assert!(size.frame.size.width > px(natural_width + 10.));
-        assert!((size.canvas.size.width - px(natural_width)).abs() <= px(1.));
-        assert!((size.canvas.size.height - px(natural_height)).abs() <= px(1.));
+    for size in &sizes {
+        assert_eq!(size.canvas.size, sizes[0].canvas.size);
+        assert!(size.frame.size.width > size.canvas.size.width + px(10.));
+        assert!(size.canvas.size.width < px(200.) && size.canvas.size.height < px(100.));
         assert!(
             size.frame.size.height < px(300.),
             "small diagram must not become a 520px card"
@@ -154,16 +158,17 @@ fn native_mermaid_small_diagram_keeps_natural_size_without_giant_frame(
 }
 
 #[gpui::test]
-fn native_mermaid_wide_diagram_scales_both_axes_with_transcript_width(
-    cx: &mut gpui::TestAppContext,
-) {
+fn native_mermaid_wide_diagram_reflows_with_transcript_width(cx: &mut gpui::TestAppContext) {
     let sizes = stream_and_resize(
         cx,
         "flowchart LR\nA[Start with an idea] --> B[Make a plan] --> C[Build it] --> D[Verify the result] --> E[Ship it]",
         &[480., 1600., 480.],
     );
     assert!(sizes[1].canvas.size.width > sizes[0].canvas.size.width + px(100.));
-    assert!(sizes[1].canvas.size.height > sizes[0].canvas.size.height);
+    assert!(
+        sizes[1].canvas.size.height < sizes[0].canvas.size.height,
+        "reflow makes more room for narrow labels: {sizes:?}"
+    );
     assert_eq!(sizes[0].canvas.size, sizes[2].canvas.size);
 }
 
@@ -178,13 +183,14 @@ fn native_mermaid_tall_diagram_fits_shared_viewport_without_clipping(
             .collect::<Vec<_>>()
             .join("\n")
     );
-    let (width, height) = crate::markdown::mermaid_natural_size(&source);
-    assert!(height > 1500., "fixture must require vertical fitting");
     let sizes = stream_and_resize(cx, &source, &[480., 1600., 480.]);
-    for size in sizes {
-        // At most one pixel of width quantization, propagated through the
-        // aspect ratio, may reduce the fitted height. It must never overflow.
-        assert!(size.canvas.size.height <= px(521.));
-        assert!(size.canvas.size.height >= px(520. - height / width - 1.));
-    }
+    assert_eq!(sizes[0].canvas.size, sizes[2].canvas.size);
+    assert!(sizes.iter().all(|s| s.canvas.size.height <= px(521.)));
+    // The test workspace's 624px reader is shorter than its window. Leave
+    // room for context and the 32px toolbar instead of forcing 520px.
+    let budget = 624. * 0.8 - 32.;
+    assert!(
+        (sizes[0].canvas.size.height - px(budget)).abs() <= px(3.),
+        "long chain makes use of the available height: {sizes:?}"
+    );
 }

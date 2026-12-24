@@ -35,7 +35,10 @@ enum Block {
         lang: String,
         body: String,
     },
-    Mermaid(String),
+    Mermaid {
+        lang: String,
+        body: String,
+    },
     HtmlPreview(String),
     Table {
         header: Vec<String>,
@@ -128,12 +131,13 @@ impl Block {
             | Self::Paragraph(text)
             | Self::Reasoning(text)
             | Self::Bullet { text, .. }
-            | Self::Mermaid(text)
             | Self::HtmlPreview(text)
             | Self::Math(text) => text.capacity(),
             Self::Numbered { number, text, .. } => number.capacity() + text.capacity(),
             Self::Quote(lines) => strings_bytes(lines),
-            Self::Code { lang, body } => lang.capacity() + body.capacity(),
+            Self::Code { lang, body } | Self::Mermaid { lang, body } => {
+                lang.capacity() + body.capacity()
+            }
             Self::Table { header, rows } => {
                 strings_bytes(header)
                     + rows.capacity() * std::mem::size_of::<Vec<String>>()
@@ -258,8 +262,11 @@ fn parse_with_line_breaks(source: &str, preserve_line_breaks: bool) -> Vec<Block
             }
             if lang.eq_ignore_ascii_case("html-preview") && closed {
                 blocks.push(Block::HtmlPreview(body));
-            } else if lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd") {
-                blocks.push(Block::Mermaid(body));
+            } else if closed
+                && (lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd"))
+                && body.len() <= jcode_desktop_model::mermaid::MAX_INPUT
+            {
+                blocks.push(Block::Mermaid { lang, body });
             } else {
                 blocks.push(Block::Code { lang, body });
             }
@@ -1527,237 +1534,13 @@ fn code_block_with_selection(
         .into_any_element()
 }
 
-#[derive(Clone)]
-struct RenderedMermaid {
-    native: Arc<crate::native_mermaid::NativeMermaid>,
-}
-
-const MERMAID_CACHE_CAPACITY: usize = 64;
-static MERMAID_CACHE: LazyLock<Mutex<VecDeque<(u64, RenderedMermaid)>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::new()));
-
-fn mermaid_theme(theme: &Theme) -> mermaid_rs_renderer::Theme {
-    fn hex(color: gpui::Rgba) -> String {
-        format!(
-            "#{:02x}{:02x}{:02x}",
-            (color.r * 255.0).round() as u8,
-            (color.g * 255.0).round() as u8,
-            (color.b * 255.0).round() as u8
-        )
-    }
-    let mut diagram = if theme.PANEL_BG.r + theme.PANEL_BG.g + theme.PANEL_BG.b < 1.5 {
-        mermaid_rs_renderer::Theme::dark()
-    } else {
-        mermaid_rs_renderer::Theme::modern()
-    };
-    diagram.font_family = theme.FONT_UI.to_owned();
-    diagram.font_size = 14.0;
-    diagram.background = hex(theme.PANEL_BG);
-    diagram.primary_color = hex(theme.USER_BG);
-    diagram.primary_text_color = hex(theme.TEXT);
-    diagram.primary_border_color = hex(theme.TEXT_DIM);
-    diagram.text_color = hex(theme.TEXT);
-    diagram.line_color = hex(theme.TEXT_DIM);
-    diagram.secondary_color = hex(theme.TOOL_BG);
-    diagram.tertiary_color = hex(theme.PANEL_BG);
-    diagram.edge_label_background = hex(theme.PANEL_BG);
-    diagram.cluster_background = hex(theme.QUOTE_BG);
-    diagram.cluster_border = hex(theme.PANEL_BORDER);
-    diagram.sequence_actor_fill = diagram.primary_color.clone();
-    diagram.sequence_actor_border = diagram.primary_border_color.clone();
-    diagram.sequence_actor_line = diagram.line_color.clone();
-    diagram.sequence_note_fill = diagram.secondary_color.clone();
-    diagram.sequence_note_border = diagram.primary_border_color.clone();
-    diagram.sequence_activation_fill = diagram.secondary_color.clone();
-    diagram.sequence_activation_border = diagram.primary_border_color.clone();
-    diagram.pie_title_text_color = diagram.text_color.clone();
-    diagram.pie_section_text_color = diagram.text_color.clone();
-    diagram.pie_legend_text_color = diagram.text_color.clone();
-    diagram
-}
-
-fn render_mermaid_scene(
-    body: &str,
-    theme: mermaid_rs_renderer::Theme,
-) -> Result<RenderedMermaid, String> {
-    // Include the effective palette, not just source. Switching desktop themes
-    // must never reuse paths filled with colors from the previous theme.
-    let key = hash(&format!("{body}\0{theme:?}"));
-    if let Ok(mut cache) = MERMAID_CACHE.lock()
-        && let Some(index) = cache.iter().position(|(cached_key, _)| *cached_key == key)
-    {
-        let entry = cache.remove(index).expect("cached Mermaid entry exists");
-        let rendered = entry.1.clone();
-        cache.push_back(entry);
-        return Ok(rendered);
-    }
-
-    // Incomplete streamed model output must not take down the desktop.
-    let source = body.to_owned();
-    let rendered = std::panic::catch_unwind(move || {
-        let options = mermaid_rs_renderer::RenderOptions {
-            theme,
-            ..Default::default()
-        };
-        let scene = mermaid_rs_renderer::render_scene(&source, options)
-            .map_err(|error| error.to_string())?;
-        let native = Arc::new(crate::native_mermaid::NativeMermaid::new(&scene)?);
-        Ok::<_, String>(RenderedMermaid { native })
-    })
-    .map_err(|_| "Mermaid renderer panicked".to_string())??;
-
-    if let Ok(mut cache) = MERMAID_CACHE.lock() {
-        cache.push_back((key, rendered.clone()));
-        while cache.len() > MERMAID_CACHE_CAPACITY {
-            cache.pop_front();
-        }
-    }
-    Ok(rendered)
-}
-
-#[cfg(test)]
-pub(crate) fn mermaid_natural_size(body: &str) -> (f32, f32) {
-    let rendered = render_mermaid_scene(body, mermaid_theme(Theme::selected()))
-        .expect("valid regression diagram");
-    (rendered.native.width(), rendered.native.height())
-}
-
 #[derive(Clone, Default)]
 pub(crate) struct MediaPreviewHandler {
     pub(crate) fit_scroll: Option<crate::inline_image::FitScroll>,
     pub(crate) on_gesture: Option<crate::inline_image::GestureHandler>,
 }
 
-/// Paint mmdr vector primitives directly into the native transcript. Incomplete streamed
-/// diagrams retain the lightweight text representation until they become
-/// valid, rather than flashing an error into the transcript.
-fn mermaid_diagram(
-    body: &str,
-    key: SharedString,
-    on_preview: Option<MediaPreviewHandler>,
-) -> gpui::AnyElement {
-    let theme = mermaid_theme(Theme::selected());
-    if let Ok(rendered) = render_mermaid_scene(body, theme.clone()) {
-        let navigation = on_preview.unwrap_or_default();
-        // Source and palette identity keep gestures stable across cache eviction
-        // and concurrent scene preparation, but reset state for streamed edits.
-        let diagram_key = format!("{key}-{}", hash(&format!("{body}\0{theme:?}"))).into();
-        return div()
-            .id(key)
-            .debug_selector(|| "md-mermaid".into())
-            .my_1()
-            .w_full()
-            .min_w_0()
-            .child(
-                crate::inline_image::InlineImage::diagram(diagram_key, rendered.native.clone())
-                    .navigation(navigation.fit_scroll, navigation.on_gesture),
-            )
-            .into_any_element();
-    }
-
-    let mut lines = body.lines().filter_map(mermaid_display_line).peekable();
-    let rows: Vec<String> = lines.by_ref().collect();
-    div()
-        .debug_selector(|| "md-mermaid".into())
-        .flex()
-        .flex_col()
-        .my_1()
-        .w_full()
-        .overflow_hidden()
-        .rounded_md()
-        .border_1()
-        .border_color(Theme::global().PANEL_BORDER)
-        .bg(Theme::global().QUOTE_BG)
-        .child(
-            div()
-                .px_2p5()
-                .py_1()
-                .border_b_1()
-                .border_color(Theme::global().PANEL_BORDER)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(Theme::global().TEXT_DIM)
-                .child("DIAGRAM"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1p5()
-                .px_3()
-                .py_2p5()
-                .children(rows.into_iter().map(|line| {
-                    let connector = line.trim_start().starts_with(['→', '←', '↔']);
-                    div()
-                        .max_w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .when(!connector, |el| {
-                            el.border_1()
-                                .border_color(Theme::global().CODE_BORDER)
-                                .bg(Theme::global().CODE_BG)
-                        })
-                        .font_family(Theme::global().FONT_MONO)
-                        .text_size(px(12.0))
-                        .text_color(if connector {
-                            Theme::global().ACCENT_MUTED
-                        } else {
-                            Theme::global().TEXT
-                        })
-                        .child(line)
-                })),
-        )
-        .into_any_element()
-}
-
-fn mermaid_display_line(line: &str) -> Option<String> {
-    let line = line.trim();
-    if line.is_empty() || line.starts_with("%%") || line.starts_with("%%{") {
-        return None;
-    }
-    let lower = line.to_ascii_lowercase();
-    if [
-        "graph ",
-        "flowchart ",
-        "sequencediagram",
-        "classdiagram",
-        "statediagram",
-        "erdiagram",
-        "gantt",
-        "pie",
-        "journey",
-        "mindmap",
-        "timeline",
-    ]
-    .iter()
-    .any(|kind| lower.starts_with(kind))
-    {
-        return None;
-    }
-    let mut text = line
-        .replace("<-->", " ↔ ")
-        .replace("-->", " → ")
-        .replace("==>", " ⇒ ")
-        .replace("-.->", " ⇢ ")
-        .replace("<--", " ← ")
-        .replace("->>", " → ")
-        .replace("-->>", " → ")
-        .replace(":::", "  ");
-    for (from, to) in [
-        ("[", ""),
-        ("]", ""),
-        ("(", ""),
-        (")", ""),
-        ("{", ""),
-        ("}", ""),
-        ("\"", ""),
-    ] {
-        text = text.replace(from, to);
-    }
-    Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
-}
+mod mermaid;
 
 // --- Rendering -------------------------------------------------------------
 
@@ -1834,7 +1617,7 @@ fn collect_selection_segments(
             // media rendering here, so offscreen extraction stays inexpensive.
             Block::Code { body, .. }
             | Block::HtmlPreview(body)
-            | Block::Mermaid(body)
+            | Block::Mermaid { body, .. }
             | Block::Math(body) => {
                 segments.push((key.into(), body.clone().into()));
             }
@@ -2236,7 +2019,14 @@ fn render_document_with_prompt_background(
                 window,
                 Some((selection, text_key(), cx)),
             ),
-            Block::Mermaid(body) => mermaid_diagram(&body, text_key(), on_preview.clone()),
+            Block::Mermaid { lang, body } => mermaid::Diagram {
+                key: text_key(),
+                lang: lang.clone().into(),
+                source: body.clone().into(),
+                selection: selection.clone(),
+                navigation: on_preview.clone().unwrap_or_default(),
+            }
+            .into_any_element(),
             Block::Table { header, rows } => table(header, rows, selection, text_key(), window, cx),
             Block::Math(source) => math_block(&source, selection, text_key(), window, cx),
             Block::Rule => div()
@@ -3429,12 +3219,25 @@ mod tests {
         let blocks = parse("```mermaid\nflowchart LR\nA[Start] --> B[Done]\n```");
         assert_eq!(
             blocks,
-            vec![Block::Mermaid("flowchart LR\nA[Start] --> B[Done]".into())]
+            vec![Block::Mermaid {
+                lang: "mermaid".into(),
+                body: "flowchart LR\nA[Start] --> B[Done]".into()
+            }]
         );
-        assert_eq!(
-            mermaid_display_line("A[Start] --> B[Done]").as_deref(),
-            Some("AStart → BDone")
-        );
+        assert!(matches!(
+            &parse("~~~MMD\ngraph TD;A-->B\n~~~")[0],
+            Block::Mermaid { .. }
+        ));
+        for source in [
+            "~~~mmd\ngraph LR; A-->B".to_owned(),
+            "~~~mermaid\ngraph LR; A-->B\n```".to_owned(),
+            format!(
+                "~~~mermaid\ngraph TD;{}\n~~~",
+                "X".repeat(jcode_desktop_model::mermaid::MAX_INPUT)
+            ),
+        ] {
+            assert!(matches!(&parse(&source)[0], Block::Code { .. }));
+        }
     }
 
     #[test]
@@ -3467,33 +3270,6 @@ mod tests {
             &parse("<div>ordinary HTML</div>")[0],
             Block::Paragraph(_)
         ));
-    }
-
-    #[test]
-    fn renders_mermaid_as_cached_native_scene() {
-        let source = "flowchart TD\nA[Start] --> B[Done]";
-        let light = mermaid_rs_renderer::Theme::modern();
-        let first = render_mermaid_scene(source, light.clone()).expect("valid diagram");
-        let second = render_mermaid_scene(source, light).expect("cached diagram");
-        assert!(Arc::ptr_eq(&first.native, &second.native));
-        assert!(first.native.width() > 0.0 && first.native.height() > 0.0);
-        let dark =
-            render_mermaid_scene(source, mermaid_rs_renderer::Theme::dark()).expect("dark diagram");
-        assert!(
-            !Arc::ptr_eq(&first.native, &dark.native),
-            "palette is part of cache identity"
-        );
-    }
-
-    #[test]
-    fn mermaid_uses_semantic_desktop_palette() {
-        let desktop = Theme::global();
-        let diagram = mermaid_theme(desktop);
-        assert_eq!(diagram.font_family, desktop.FONT_UI);
-        assert_eq!(diagram.font_size, 14.0);
-        assert_eq!(diagram.text_color, diagram.primary_text_color);
-        assert_eq!(diagram.background, diagram.edge_label_background);
-        assert_ne!(diagram.text_color, diagram.background);
     }
 
     #[test]

@@ -4284,6 +4284,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "async-io",
+ "async-lock",
  "base64",
  "flate2",
  "gpui",
