@@ -228,6 +228,9 @@ mod tests {
             output,
             cache_read_input: cache,
             cache_creation_input: None,
+            prompt_tokens: None,
+            cache_write_ttls: None,
+            pricing: None,
             effective_budget: None,
         }
     }

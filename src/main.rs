@@ -640,6 +640,10 @@ fn detach_console() {}
 fn main() {
     host::startup_policy::configure();
     attach_parent_console();
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--form-mermaid-license")) {
+        print!("{}", include_str!("../../jcode/docs/FORM_MERMAID_LICENSE.md"));
+        return;
+    }
     let startup = std::time::Instant::now();
     let trace_startup = env::var_os("JCODE_DESKTOP_TRACE_STARTUP").is_some();
     let checkpoint = move |stage: &str| {
