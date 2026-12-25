@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Selection {
     pub ids: HashSet<String>,
     anchor: Option<String>,
+    pub past: bool,
 }
 
 impl Selection {
@@ -54,6 +55,100 @@ impl Selection {
 }
 
 impl Workspace {
+    fn can_delete_past(&self, ids: &[String], cx: &Context<Self>) -> bool {
+        ids.iter().all(|id| {
+            self.sidebar_closed_sessions.contains(id)
+                && jcode_desktop_harness::session_delete::local_id(id)
+                && !self
+                    .slots
+                    .iter()
+                    .any(|slot| slot.panel.read(cx).session_id == *id)
+                && self
+                    .sessions
+                    .iter()
+                    .any(|s| s.session_id == *id && !s.user_connected)
+        })
+    }
+
+    pub(super) fn confirm_delete_past(
+        &mut self,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_gesture = None;
+        if ids.is_empty() || !self.can_delete_past(&ids, cx) {
+            return;
+        }
+        let Some(home) = crate::harness::jcode_home() else {
+            return;
+        };
+        let message = if ids.len() == 1 {
+            let session = self
+                .sessions
+                .iter()
+                .find(|s| s.session_id == ids[0])
+                .unwrap();
+            format!(
+                "Delete “{}” from this device?",
+                sidebar_session_title(session).1
+            )
+        } else {
+            format!("Delete {} past sessions from this device?", ids.len())
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &message,
+            Some("This permanently deletes local transcripts, journals and backups. It cannot be undone. Project files and remote copies are untouched."),
+            &["Cancel", "Delete"],
+            cx,
+        );
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if !matches!(answer.await, Ok(1)) {
+                return;
+            }
+            let eligible = this.update_in(cx, |this, window, cx| {
+                if this.can_delete_past(&ids, cx) {
+                    return true;
+                }
+                let _response = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    "The selection changed. Nothing was deleted.",
+                    None,
+                    &["OK"],
+                    cx,
+                );
+                false
+            });
+            if !matches!(eligible, Ok(true)) {
+                return;
+            }
+            let (deleted, failed) = executor.spawn(async move {
+                ids.into_iter().partition::<Vec<_>, _>(|id| {
+                    jcode_desktop_harness::session_delete::delete_closed(&home, id).is_ok()
+                })
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                for id in &deleted {
+                    this.sidebar_closed_sessions.remove(id);
+                    this.sidebar_selection.ids.remove(id);
+                    this.sidebar_todo_progress.remove(id);
+                }
+                this.sessions.retain(|s| !deleted.contains(&s.session_id));
+                if !failed.is_empty() {
+                    let _response = window.prompt(
+                        gpui::PromptLevel::Warning,
+                        &format!("Could not finish deleting {} session(s)", failed.len()),
+                        Some("Only closed local sessions are eligible. Check for other clients or file access errors before retrying."),
+                        &["OK"], cx,
+                    );
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     pub(super) fn close_sidebar_sessions(
         &mut self,
         ids: Vec<String>,
@@ -129,6 +224,32 @@ mod tests {
             assert_eq!(w.sessions.len(), 4, "durable history must stay available");
         });
         assert!(vcx.debug_bounds("sidebar-history-toggle").is_none());
+    }
+
+    #[gpui::test]
+    fn past_deletion_requires_confirmation_and_rejects_live_sessions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::tests::session_info;
+        let (workspace, vcx) =
+            cx.add_window_view(|_, cx| Workspace::for_test(learning::Coach::new(), cx));
+        workspace.update_in(vcx, |w, window, cx| {
+            let ids = vec!["session_old".to_owned(), "session_other".to_owned()];
+            w.sessions = ids.iter().map(|id| session_info(id, None)).collect();
+            w.sidebar_closed_sessions.extend(ids.iter().cloned());
+            assert!(w.can_delete_past(&ids, cx));
+            w.sessions[1].user_connected = true;
+            assert!(!w.can_delete_past(&ids, cx));
+            w.sessions[1].user_connected = false;
+            w.confirm_delete_past(ids, window, cx);
+        });
+        assert!(vcx.has_pending_prompt());
+        vcx.simulate_prompt_answer("Cancel");
+        vcx.run_until_parked();
+        workspace.read_with(vcx, |w, _| {
+            assert_eq!(w.sessions.len(), 2);
+            assert_eq!(w.sidebar_closed_sessions.len(), 2);
+        });
     }
 
     #[test]

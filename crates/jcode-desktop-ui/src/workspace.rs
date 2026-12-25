@@ -5999,7 +5999,23 @@ impl Workspace {
             .collect::<Vec<_>>();
         // All visible gesture handlers share the same immutable render-time order.
         let selection_order = std::rc::Rc::new(selection_order);
-        self.sidebar_selection.retain(&selection_order);
+        let past_order = std::rc::Rc::new(
+            ordered_sessions
+                .iter()
+                .filter(|row| {
+                    !row.live
+                        && !row.collapsed
+                        && jcode_desktop_harness::session_delete::local_id(&row.session.session_id)
+                })
+                .map(|row| row.session.session_id.clone())
+                .collect::<Vec<_>>(),
+        );
+        let order = if self.sidebar_selection.past {
+            &past_order
+        } else {
+            &selection_order
+        };
+        self.sidebar_selection.retain(order);
         // Keep only visible rows (plus a small overscan) in GPUI's layout and
         // text-shaping work. Hover invalidates this view, so eagerly building
         // all history rows here makes pointer latency scale with history size.
@@ -6082,7 +6098,11 @@ impl Workspace {
                             .rounded_md()
                             .bg(Theme::global().ACCENT_DIM)
                             .cursor_pointer()
-                            .child("Close selected")
+                            .child(if self.sidebar_selection.past {
+                                "Delete selected…"
+                            } else {
+                                "Close selected"
+                            })
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
@@ -6094,7 +6114,11 @@ impl Workspace {
                                         .filter(|s| this.sidebar_selection.contains(&s.session_id))
                                         .map(|s| s.session_id.clone())
                                         .collect();
-                                    this.close_sidebar_sessions(ids, window, cx);
+                                    if this.sidebar_selection.past {
+                                        this.confirm_delete_past(ids, window, cx);
+                                    } else {
+                                        this.close_sidebar_sessions(ids, window, cx);
+                                    }
                                 }),
                             ),
                     ),
@@ -6192,7 +6216,7 @@ impl Workspace {
                                 None => this.daemon_running_mark(&session.session_id),
                             };
 
-                            let group_selected = is_open && this.sidebar_selection.contains(&session.session_id);
+                            let group_selected = this.sidebar_selection.contains(&session.session_id);
                             let (agent_total, agent_working) = row.agents;
                             let under_checkout = checkout_rows[row.project];
                             let close_id = session.session_id.clone();
@@ -6200,7 +6224,8 @@ impl Workspace {
                             let pinned = session.saved;
                             let release_id = session.session_id.clone();
                             let release_out_id = session.session_id.clone();
-                            let selection_order = selection_order.clone();
+                            let selection_order = if is_open { selection_order.clone() } else { past_order.clone() };
+                            let delete_id = session.session_id.clone();
                             let hovered = this.sidebar_hovered_session.as_deref() == Some(session.session_id.as_str());
                             let working = activity.is_some();
                             let hover_id = session.session_id.clone();
@@ -6219,6 +6244,18 @@ impl Workspace {
                             list = list.child(
                                 div()
                                     .id(("sidebar-session", sidebar_index))
+                                    .when(!live && jcode_desktop_harness::session_delete::local_id(&delete_id), |row| {
+                                        row.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            let ids = if this.sidebar_selection.past && this.sidebar_selection.contains(&delete_id) {
+                                                this.sidebar_selection.ids.iter().cloned().collect()
+                                            } else {
+                                                vec![delete_id.clone()]
+                                            };
+                                            this.confirm_delete_past(ids, window, cx);
+                                        }))
+                                    })
                                     .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                                         let current = this.sidebar_hovered_session.as_deref() == Some(hover_id.as_str());
                                         if *hovering && !current {
