@@ -156,7 +156,7 @@ impl Workspace {
             .pt(px(inset))
             .bg(Theme::global().PANEL_BG)
             .font_family(Theme::global().FONT_UI)
-            .text_size(px(14.0 * crate::config::get().appearance.text_scale))
+            .text_size(crate::text_px(14.0))
             .text_color(Theme::global().TEXT)
             .track_focus(&self.focus_handle)
             .capture_action(cx.listener(Self::toggle_onboarding_simulator))

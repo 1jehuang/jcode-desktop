@@ -188,7 +188,7 @@ impl Render for PanelWindow {
             .bg(theme.PANEL_BG)
             .text_color(theme.TEXT)
             .font_family(theme.FONT_UI)
-            .text_size(px(14.0 * crate::config::get().appearance.text_scale))
+            .text_size(crate::text_px(14.0))
             .on_action(cx.listener(
                 |this, action: &change_review::CloseChangeReview, window, cx| {
                     if action.panel == this.panel.entity_id() {
