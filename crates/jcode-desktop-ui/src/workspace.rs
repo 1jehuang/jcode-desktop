@@ -66,6 +66,9 @@ mod sidebar_edits;
 mod sidebar_gesture;
 #[path = "sidebar_projects.rs"]
 mod sidebar_projects;
+#[cfg(has_session_deletion)]
+#[path = "desktop_history_lock.rs"]
+mod desktop_history_lock;
 #[path = "sidebar_selection.rs"]
 mod sidebar_selection;
 #[path = "sidebar_swarm.rs"]
@@ -844,6 +847,8 @@ pub struct Workspace {
     sidebar_closed_sessions: HashSet<String>,
     /// Rebuild missing history once, not on every background catalog poll.
     seed_sidebar_past: bool,
+    #[cfg(has_session_deletion)]
+    history_reader: Option<std::sync::Arc<desktop_history_lock::Reader>>,
     deleted_sessions: HashSet<String>,
     catalog_generation: u64,
     /// Sessions the shared daemon is running a turn for right now, from its
@@ -930,6 +935,8 @@ impl Workspace {
     ) -> Self {
         crate::input::bind_keys(cx);
         crate::init_harness();
+        #[cfg(has_session_deletion)]
+        let history_reader = harness::jcode_home().and_then(|home| desktop_history_lock::Reader::open(&home).ok());
         let accounts_feed = accounts::spawn();
         let launch = snapshot
             .as_ref()
@@ -1180,6 +1187,8 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
+            #[cfg(has_session_deletion)]
+            history_reader,
             // Normal quit removes the crash checkpoint. A cold launch (also
             // Finder/Sparkle after an update) must not depend on that file.
             deleted_sessions: HashSet::new(),
@@ -1579,6 +1588,8 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
+            #[cfg(has_session_deletion)]
+            history_reader: None,
             deleted_sessions: HashSet::new(),
             catalog_generation: 0,
             seed_sidebar_past: false,

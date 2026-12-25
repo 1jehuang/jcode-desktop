@@ -97,10 +97,10 @@ impl Workspace {
     fn can_delete_past(&self, ids: &[String], cx: &Context<Self>) -> bool {
         ids.iter().all(|id| {
             self.sidebar_closed_sessions.contains(id)
-                && !self
-                    .slots
-                    .iter()
-                    .any(|slot| slot.panel.read(cx).session_id == *id)
+                && !self.slots.iter().any(|slot| {
+                    let panel = slot.panel.read(cx);
+                    panel.session_id == *id || panel.side_document_owner() == Some(id.as_str())
+                })
                 && self
                     .sessions
                     .iter()
@@ -179,9 +179,24 @@ impl Workspace {
             }
             let eligible = this.update_in(cx, |this, window, cx| {
                 if this.can_delete_past(&ids, cx) {
+                    let Some(guard) = this
+                        .history_reader
+                        .as_ref()
+                        .and_then(|reader| reader.exclusive().ok())
+                    else {
+                        let _response = window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Cannot get exclusive access to history.",
+                            Some("Close other Desktop windows using this home and try again."),
+                            &["OK"],
+                            cx,
+                        );
+                        return None;
+                    };
+                    this.resume = None;
                     DELETING.lock().unwrap().extend(ids.iter().cloned());
                     cx.notify();
-                    return true;
+                    return Some(guard);
                 }
                 let _response = window.prompt(
                     gpui::PromptLevel::Warning,
@@ -190,13 +205,13 @@ impl Workspace {
                     &["OK"],
                     cx,
                 );
-                false
+                None
             });
-            if !matches!(eligible, Ok(true)) {
+            let Ok(Some(guard)) = eligible else {
                 return;
-            }
+            };
             let pending = PendingDelete(ids);
-            let (_pending, deleted, failed) = executor
+            let (_guard, _pending, deleted, failed) = executor
                 .spawn(async move {
                     let mut deleted = Vec::new();
                     let mut failed = Vec::new();
@@ -206,7 +221,7 @@ impl Workspace {
                             Err(error) => failed.push(format!("{id}: {error}")),
                         }
                     }
-                    (pending, deleted, failed)
+                    (guard, pending, deleted, failed)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -216,7 +231,9 @@ impl Workspace {
                     this.sidebar_todo_progress.remove(id);
                 }
                 if !deleted.is_empty() {
+                    this.resume = None;
                     this.deleted_sessions.extend(deleted);
+                    crate::example_prompts::set(Vec::new(), cx);
                     this.apply(
                         Update::Sessions {
                             sessions: this.sessions.clone(),
@@ -368,6 +385,7 @@ mod tests {
             let mut w = Workspace::for_test(learning::Coach::new(), cx);
             w.push_test_panel("open", cx);
             w.sessions = vec![session_info("open", None), session_info(id, None)];
+            w.history_reader = Some(desktop_history_lock::Reader::open(tmp.path()).unwrap());
             w.sessions[1].status = "closed".into();
             w.sidebar_closed_sessions.insert(id.into());
             w
