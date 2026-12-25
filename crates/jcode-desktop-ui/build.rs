@@ -19,7 +19,13 @@ fn main() {
     let session = root.join("../jcode/crates/jcode-base/src/session.rs");
     println!("cargo:rustc-check-cfg=cfg(has_session_deletion)");
     println!("cargo:rerun-if-changed={}", session.display());
-    if fs::read_to_string(session).is_ok_and(|s| s.lines().any(|l| l == "pub mod deletion;")) {
+    let deletion = session.with_extension("").join("deletion.rs");
+    if deletion.exists() {
+        println!("cargo:rerun-if-changed={}", deletion.display());
+    }
+    if fs::read_to_string(session).is_ok_and(|s| s.lines().any(|l| l == "pub mod deletion;"))
+        && fs::read_to_string(deletion).is_ok_and(|s| s.contains("pub fn guard_session_read("))
+    {
         println!("cargo:rustc-cfg=has_session_deletion");
     }
     let base = build_version::root_package_version(&root).unwrap_or_else(|| {

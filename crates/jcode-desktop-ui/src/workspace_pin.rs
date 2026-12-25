@@ -9,6 +9,9 @@ impl Workspace {
         pinned: bool,
         cx: &mut Context<Self>,
     ) {
+        if sidebar_selection::deleting(session_id) || self.deleted_sessions.contains(session_id) {
+            return;
+        }
         // Optimistic, so the row moves at once. SessionSaved confirms it, and
         // a failure is reported while the next catalog refresh restores truth.
         if let Some(session) = self

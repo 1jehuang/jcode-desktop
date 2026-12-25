@@ -7,6 +7,13 @@ pub(super) fn local_id(_: &str) -> bool {
     false
 }
 
+pub(super) fn eligible(session: &jcode_sdk::SessionInfo) -> bool {
+    local_id(&session.session_id)
+        && !session.user_connected
+        && session.status.eq_ignore_ascii_case("closed")
+        && !deleting(&session.session_id)
+}
+
 static DELETING: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -90,8 +97,6 @@ impl Workspace {
     fn can_delete_past(&self, ids: &[String], cx: &Context<Self>) -> bool {
         ids.iter().all(|id| {
             self.sidebar_closed_sessions.contains(id)
-                && local_id(id)
-                && !deleting(id)
                 && !self
                     .slots
                     .iter()
@@ -99,7 +104,11 @@ impl Workspace {
                 && self
                     .sessions
                     .iter()
-                    .any(|s| s.session_id == *id && !s.user_connected)
+                    .any(|s| s.session_id == *id && eligible(s))
+                && !self
+                    .sessions
+                    .iter()
+                    .any(|s| s.session_id == *id && !eligible(s))
         })
     }
 
@@ -111,7 +120,18 @@ impl Workspace {
     ) {
         #[cfg(has_session_deletion)]
         if let Some(home) = crate::harness::jcode_home() {
-            self.confirm_delete_at(ids, home, window, cx);
+            match std::path::absolute(home) {
+                Ok(home) => self.confirm_delete_at(ids, home, window, cx),
+                Err(error) => {
+                    let _response = window.prompt(
+                        gpui::PromptLevel::Warning,
+                        "Cannot locate local history",
+                        Some(&error.to_string()),
+                        &["OK"],
+                        cx,
+                    );
+                }
+            }
         }
         #[cfg(not(has_session_deletion))]
         let _ = (ids, window, cx);
@@ -126,6 +146,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.sidebar_gesture = None;
+        let mut ids = ids;
+        ids.sort_unstable();
+        ids.dedup();
         if ids.is_empty() || !self.can_delete_past(&ids, cx) {
             return;
         }
@@ -157,6 +180,7 @@ impl Workspace {
             let eligible = this.update_in(cx, |this, window, cx| {
                 if this.can_delete_past(&ids, cx) {
                     DELETING.lock().unwrap().extend(ids.iter().cloned());
+                    cx.notify();
                     return true;
                 }
                 let _response = window.prompt(
@@ -191,7 +215,15 @@ impl Workspace {
                     this.sidebar_selection.ids.remove(id);
                     this.sidebar_todo_progress.remove(id);
                 }
-                this.sessions.retain(|s| !deleted.contains(&s.session_id));
+                if !deleted.is_empty() {
+                    this.deleted_sessions.extend(deleted);
+                    this.apply(
+                        Update::Sessions {
+                            sessions: this.sessions.clone(),
+                        },
+                        cx,
+                    );
+                }
                 if !failed.is_empty() {
                     let _response = window.prompt(
                         gpui::PromptLevel::Warning,
@@ -295,8 +327,16 @@ mod tests {
         workspace.update_in(vcx, |w, window, cx| {
             let ids = vec!["session_old".to_owned(), "session_other".to_owned()];
             w.sessions = ids.iter().map(|id| session_info(id, None)).collect();
+            for session in &mut w.sessions {
+                session.status = "closed".into();
+            }
             w.sidebar_closed_sessions.extend(ids.iter().cloned());
             assert!(w.can_delete_past(&ids, cx));
+            for status in ["crashed", "reloaded"] {
+                w.sessions[1].status = status.into();
+                assert!(!w.can_delete_past(&ids, cx));
+            }
+            w.sessions[1].status = "closed".into();
             w.sessions[1].user_connected = true;
             assert!(!w.can_delete_past(&ids, cx));
             w.sessions[1].user_connected = false;
@@ -328,6 +368,7 @@ mod tests {
             let mut w = Workspace::for_test(learning::Coach::new(), cx);
             w.push_test_panel("open", cx);
             w.sessions = vec![session_info("open", None), session_info(id, None)];
+            w.sessions[1].status = "closed".into();
             w.sidebar_closed_sessions.insert(id.into());
             w
         });
@@ -359,7 +400,12 @@ mod tests {
         for connected in [true, false] {
             workspace.update_in(vcx, |w, window, cx| {
                 w.sessions[1].user_connected = false;
-                w.confirm_delete_at(vec![id.into()], tmp.path().to_owned(), window, cx);
+                w.confirm_delete_at(
+                    vec![id.into(), id.into()],
+                    tmp.path().to_owned(),
+                    window,
+                    cx,
+                );
                 w.sessions[1].user_connected = connected;
             });
             vcx.simulate_prompt_answer("Delete");
@@ -370,8 +416,20 @@ mod tests {
                 vcx.run_until_parked();
             }
         }
-        workspace.read_with(vcx, |w, _| {
-            assert!(!w.sessions.iter().any(|s| s.session_id == id))
+        assert!(!vcx.has_pending_prompt());
+        workspace.update_in(vcx, |w, window, cx| {
+            let mut stale = session_info(id, None);
+            stale.status = "closed".into();
+            w.apply(
+                Update::Sessions {
+                    sessions: vec![stale],
+                },
+                cx,
+            );
+            assert!(!w.sessions.iter().any(|s| s.session_id == id));
+            let snapshot = w.snapshot(window, cx).unwrap();
+            w.apply_snapshot(snapshot, cx);
+            assert!(!w.seed_sidebar_past);
         });
     }
 
@@ -420,7 +478,8 @@ mod tests {
             w
         });
         workspace.update_in(vcx, |w, window, cx| {
-            let old = w.snapshot(window, cx).unwrap();
+            let mut old = w.snapshot(window, cx).unwrap();
+            old.sidebar_empty_past_valid = false;
             assert!(old.sidebar_past_persisted && old.sidebar_closed_sessions.is_empty());
             w.apply_snapshot(old, cx);
             w.apply(Update::Sessions { sessions: vec![] }, cx);
