@@ -534,6 +534,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if sidebar_selection::deleting(&session.session_id) {
+            return;
+        }
         self.activate_session(session, window, cx);
         if self.slots[self.active].panel.read(cx).is_startup_draft()
             && (self.connected || self.remotes.default_host.is_some())

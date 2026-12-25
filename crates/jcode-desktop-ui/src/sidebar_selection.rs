@@ -1,5 +1,32 @@
 use super::*;
 
+#[cfg(has_session_deletion)]
+pub(super) use jcode_base::session::deletion::local_id;
+#[cfg(not(has_session_deletion))]
+pub(super) fn local_id(_: &str) -> bool {
+    false
+}
+
+static DELETING: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(super) fn deleting(id: &str) -> bool {
+    DELETING.lock().unwrap().contains(id)
+}
+
+#[cfg(has_session_deletion)]
+struct PendingDelete(Vec<String>);
+
+#[cfg(has_session_deletion)]
+impl Drop for PendingDelete {
+    fn drop(&mut self) {
+        let mut pending = DELETING.lock().unwrap();
+        for id in &self.0 {
+            pending.remove(id);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: HashSet<String>,
@@ -18,7 +45,11 @@ impl Selection {
         if self.ids.len() > 8 && order.len() > 8 {
             let visible: HashSet<&str> = order.iter().map(String::as_str).collect();
             self.ids.retain(|id| visible.contains(id.as_str()));
-            if self.anchor.as_deref().is_some_and(|id| !visible.contains(id)) {
+            if self
+                .anchor
+                .as_deref()
+                .is_some_and(|id| !visible.contains(id))
+            {
                 self.anchor = None;
             }
             return;
@@ -55,10 +86,12 @@ impl Selection {
 }
 
 impl Workspace {
+    #[cfg(has_session_deletion)]
     fn can_delete_past(&self, ids: &[String], cx: &Context<Self>) -> bool {
         ids.iter().all(|id| {
             self.sidebar_closed_sessions.contains(id)
-                && jcode_desktop_harness::session_delete::local_id(id)
+                && local_id(id)
+                && !deleting(id)
                 && !self
                     .slots
                     .iter()
@@ -76,13 +109,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(has_session_deletion)]
+        if let Some(home) = crate::harness::jcode_home() {
+            self.confirm_delete_at(ids, home, window, cx);
+        }
+        #[cfg(not(has_session_deletion))]
+        let _ = (ids, window, cx);
+    }
+
+    #[cfg(has_session_deletion)]
+    fn confirm_delete_at(
+        &mut self,
+        ids: Vec<String>,
+        home: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_gesture = None;
         if ids.is_empty() || !self.can_delete_past(&ids, cx) {
             return;
         }
-        let Some(home) = crate::harness::jcode_home() else {
-            return;
-        };
         let message = if ids.len() == 1 {
             let session = self
                 .sessions
@@ -110,6 +156,7 @@ impl Workspace {
             }
             let eligible = this.update_in(cx, |this, window, cx| {
                 if this.can_delete_past(&ids, cx) {
+                    DELETING.lock().unwrap().extend(ids.iter().cloned());
                     return true;
                 }
                 let _response = window.prompt(
@@ -124,11 +171,20 @@ impl Workspace {
             if !matches!(eligible, Ok(true)) {
                 return;
             }
-            let (deleted, failed) = executor.spawn(async move {
-                ids.into_iter().partition::<Vec<_>, _>(|id| {
-                    jcode_desktop_harness::session_delete::delete_closed(&home, id).is_ok()
+            let pending = PendingDelete(ids);
+            let (_pending, deleted, failed) = executor
+                .spawn(async move {
+                    let mut deleted = Vec::new();
+                    let mut failed = Vec::new();
+                    for id in &pending.0 {
+                        match jcode_base::session::deletion::delete_closed(&home, id) {
+                            Ok(()) => deleted.push(id.clone()),
+                            Err(error) => failed.push(format!("{id}: {error}")),
+                        }
+                    }
+                    (pending, deleted, failed)
                 })
-            }).await;
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 for id in &deleted {
                     this.sidebar_closed_sessions.remove(id);
@@ -140,13 +196,15 @@ impl Workspace {
                     let _response = window.prompt(
                         gpui::PromptLevel::Warning,
                         &format!("Could not finish deleting {} session(s)", failed.len()),
-                        Some("Only closed local sessions are eligible. Check for other clients or file access errors before retrying."),
-                        &["OK"], cx,
+                        Some(&failed.join("\n")),
+                        &["OK"],
+                        cx,
                     );
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn close_sidebar_sessions(
@@ -226,6 +284,7 @@ mod tests {
         assert!(vcx.debug_bounds("sidebar-history-toggle").is_none());
     }
 
+    #[cfg(has_session_deletion)]
     #[gpui::test]
     fn past_deletion_requires_confirmation_and_rejects_live_sessions(
         cx: &mut gpui::TestAppContext,
@@ -249,6 +308,70 @@ mod tests {
         workspace.read_with(vcx, |w, _| {
             assert_eq!(w.sessions.len(), 2);
             assert_eq!(w.sidebar_closed_sessions.len(), 2);
+        });
+    }
+
+    #[cfg(has_session_deletion)]
+    #[gpui::test]
+    fn rendered_past_selection_rechecks_connection_before_delete(cx: &mut gpui::TestAppContext) {
+        use super::super::tests::session_info;
+        use jcode_base::session::{Session, SessionStatus};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sessions");
+        std::fs::create_dir(&dir).unwrap();
+        let id = "session_rendered";
+        let path = dir.join(format!("{id}.json"));
+        let mut saved = Session::create_with_id(id.into(), None, None);
+        saved.status = SessionStatus::Closed;
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let (workspace, vcx) = cx.add_window_view(|_, cx| {
+            let mut w = Workspace::for_test(learning::Coach::new(), cx);
+            w.push_test_panel("open", cx);
+            w.sessions = vec![session_info("open", None), session_info(id, None)];
+            w.sidebar_closed_sessions.insert(id.into());
+            w
+        });
+        vcx.run_until_parked();
+        for (target, past) in [(id, true), ("open", false), (id, true)] {
+            let index = workspace.read_with(vcx, |w, _| {
+                w.sidebar_session_layout
+                    .iter()
+                    .position(|row| row.session_id == target)
+                    .unwrap()
+            });
+            let point = vcx
+                .debug_bounds(format!("sidebar-session-{index}").leak())
+                .unwrap()
+                .center();
+            let mods = gpui::Modifiers {
+                platform: true,
+                ..Default::default()
+            };
+            vcx.simulate_mouse_down(point, gpui::MouseButton::Left, mods);
+            vcx.simulate_mouse_up(point, gpui::MouseButton::Left, mods);
+            vcx.run_until_parked();
+            workspace.read_with(vcx, |w, _| {
+                assert_eq!(w.sidebar_selection.past, past);
+                assert_eq!(w.sidebar_selection.ids.len(), 1);
+                assert!(w.sidebar_selection.contains(target));
+            });
+        }
+        for connected in [true, false] {
+            workspace.update_in(vcx, |w, window, cx| {
+                w.sessions[1].user_connected = false;
+                w.confirm_delete_at(vec![id.into()], tmp.path().to_owned(), window, cx);
+                w.sessions[1].user_connected = connected;
+            });
+            vcx.simulate_prompt_answer("Delete");
+            vcx.run_until_parked();
+            assert_eq!(path.exists(), connected);
+            if connected {
+                vcx.simulate_prompt_answer("OK");
+                vcx.run_until_parked();
+            }
+        }
+        workspace.read_with(vcx, |w, _| {
+            assert!(!w.sessions.iter().any(|s| s.session_id == id))
         });
     }
 

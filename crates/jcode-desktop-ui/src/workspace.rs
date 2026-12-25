@@ -2754,6 +2754,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if sidebar_selection::deleting(&session.session_id) {
+            return;
+        }
         let index = self
             .slots
             .iter()
@@ -6005,7 +6008,7 @@ impl Workspace {
                 .filter(|row| {
                     !row.live
                         && !row.collapsed
-                        && jcode_desktop_harness::session_delete::local_id(&row.session.session_id)
+                        && sidebar_selection::local_id(&row.session.session_id)
                 })
                 .map(|row| row.session.session_id.clone())
                 .collect::<Vec<_>>(),
@@ -6244,7 +6247,7 @@ impl Workspace {
                             list = list.child(
                                 div()
                                     .id(("sidebar-session", sidebar_index))
-                                    .when(!live && jcode_desktop_harness::session_delete::local_id(&delete_id), |row| {
+                                    .when(!live && sidebar_selection::local_id(&delete_id), |row| {
                                         row.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| {
                                             window.prevent_default();
                                             cx.stop_propagation();
