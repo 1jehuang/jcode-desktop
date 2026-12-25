@@ -3928,7 +3928,7 @@ impl Panel {
                 .font_family(Theme::global().FONT_AI)
                 .flex_none()
                 .px_1()
-                .text_size(px(12.0))
+                .text_size(crate::text_px(12.0))
                 .text_color(Theme::global().REASONING)
                 .child(markdown::with_stream_fade(
                     if index == usize::MAX - 1 {
@@ -4869,7 +4869,7 @@ impl Render for Panel {
                 });
             })
             .size_full()
-            .text_size(px(13.5))
+            .text_size(crate::text_px(13.5))
             .overflow_hidden()
             // Clear and collect only this frame's painted leaf geometry before
             // the virtual list paints. Logical text is maintained independently.

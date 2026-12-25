@@ -2553,13 +2553,13 @@ impl Render for PromptInput {
                     .items_start()
                     .px_4()
                     .py_2()
-                    .text_size(px(14.0))
+                    .text_size(crate::text_px(14.0))
                     .when(spacious, |el| {
                         // One line of 16px text plus padding.
                         el.min_h(px(SPACIOUS_MIN_HEIGHT))
                             .px_4()
                             .py_4()
-                            .text_size(px(16.0))
+                            .text_size(crate::text_px(16.0))
                     })
                     .when(self.trailing_inset > 0., |el| {
                         el.pr(px(self.trailing_inset))
@@ -2589,7 +2589,7 @@ impl Render for PromptInput {
                     .track_scroll(&self.voice_preview_scroll)
                     .px_3()
                     .pb_2()
-                    .text_size(px(14.0))
+                    .text_size(crate::text_px(14.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .when(!self.content.is_empty(), |el| {
                         el.child(div().text_size(px(10.0)).child("Appending on a new line"))

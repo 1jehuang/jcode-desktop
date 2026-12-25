@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Chat replies, reasoning, code blocks, the prompt editor and sidebar session titles now follow the configured text scale.
 - HTML previews now use light or dark ink styling with bundled offline fonts. Choose **CSS → Original** to remove the preset.
 - Click a node or line in a Mermaid flowchart to highlight connections, copy a label, or zoom in without leaving the conversation. Labels wrap to fit narrow panels.
 

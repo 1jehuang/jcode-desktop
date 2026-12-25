@@ -1422,7 +1422,8 @@ fn code_block_with_selection(
         .join("\n");
     let mut style = window.text_style();
     style.font_family = Theme::global().FONT_MONO.into();
-    style.font_size = px(12.5).into();
+    let code_size = crate::text_px(12.5);
+    style.font_size = code_size.into();
     style.color = to_hsla(Theme::global().CODE_TEXT);
     let mut highlights = highlights;
     if let Some((model, key, cx)) = &selection {
@@ -1466,7 +1467,7 @@ fn code_block_with_selection(
                     .bg(Theme::global().CODE_HEADER_BG)
                     .border_b_1()
                     .border_color(Theme::global().CODE_BORDER)
-                    .text_size(px(10.5))
+                    .text_size(crate::text_px(10.5))
                     .text_color(Theme::global().TEXT_DIM)
                     .font_family(Theme::global().FONT_MONO)
                     .child(if lang.is_empty() {
@@ -1516,7 +1517,7 @@ fn code_block_with_selection(
                         div()
                             .flex_none()
                             .font_family(Theme::global().FONT_MONO)
-                            .text_size(px(12.5))
+                            .text_size(code_size)
                             .line_height(relative(1.5))
                             .text_color(Theme::global().CODE_GUTTER)
                             .text_right()
@@ -1527,6 +1528,7 @@ fn code_block_with_selection(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .text_size(code_size)
                         .line_height(relative(1.5))
                         .child(code),
                 ),
@@ -1850,11 +1852,11 @@ fn render_document_with_prompt_background(
         let element = match block {
             Block::Heading(level, text) => {
                 let (size, weight) = match level {
-                    _ if reasoning => (px(16.5), FontWeight::SEMIBOLD),
-                    1 => (px(19.0), FontWeight::BOLD),
-                    2 => (px(16.5), FontWeight::BOLD),
-                    3 => (px(14.5), FontWeight::SEMIBOLD),
-                    _ => (px(13.5), FontWeight::SEMIBOLD),
+                    _ if reasoning => (crate::text_px(16.5), FontWeight::SEMIBOLD),
+                    1 => (crate::text_px(19.0), FontWeight::BOLD),
+                    2 => (crate::text_px(16.5), FontWeight::BOLD),
+                    3 => (crate::text_px(14.5), FontWeight::SEMIBOLD),
+                    _ => (crate::text_px(13.5), FontWeight::SEMIBOLD),
                 };
                 div()
                     .flex()
@@ -1881,7 +1883,7 @@ fn render_document_with_prompt_background(
             }
             Block::Reasoning(text) => div()
                 .debug_selector(|| "restored-reasoning".into())
-                .text_size(px(12.0))
+                .text_size(crate::text_px(12.0))
                 .text_color(Theme::global().REASONING)
                 .line_height(relative(1.55))
                 .child(render_document_with_prompt_background(
@@ -2091,7 +2093,7 @@ fn list_row(
                 .flex_none()
                 .min_w(px(14.0))
                 .text_color(marker_color)
-                .text_size(px(12.5))
+                .text_size(crate::text_px(12.5))
                 .line_height(relative(1.55))
                 .child(marker),
         )
@@ -2145,7 +2147,7 @@ fn table(
         .rounded_md()
         .border_1()
         .border_color(Theme::global().PANEL_BORDER)
-        .text_size(px(12.5))
+        .text_size(crate::text_px(12.5))
         .child(
             div()
                 .flex()

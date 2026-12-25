@@ -6138,7 +6138,7 @@ impl Workspace {
                                         .ml(px(if checkout_rows[row.project] { 30.0 } else { 20.0 }))
                                         .mt(px(2.0))
                                         .mb(px(2.0))
-                                        .text_size(px(9.0))
+                                        .text_size(crate::text_px(9.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(Theme::global().TEXT_FAINT)
                                         .child(section),
@@ -6204,6 +6204,8 @@ impl Workspace {
                             let hovered = this.sidebar_hovered_session.as_deref() == Some(session.session_id.as_str());
                             let working = activity.is_some();
                             let hover_id = session.session_id.clone();
+                            let title_size = crate::text_px(12.0);
+                            let title_height = title_size * 1.5;
                             let title_pulse = working.then(|| {
                                 this.sidebar_title_pulses.get(
                                     &session.session_id,
@@ -6284,7 +6286,7 @@ impl Workspace {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .h(px(18.0))
+                                            .h(title_height.max(px(18.0)))
                                             .child(
                                                 div()
                                                     .w(px(16.0))
@@ -6296,7 +6298,7 @@ impl Workspace {
                                                 let container = div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .max_h(px(18.0))
+                                                    .max_h(title_height)
                                                     .truncate()
                                                     .debug_selector(move || {
                                                         format!(
@@ -6304,8 +6306,8 @@ impl Workspace {
                                                         )
                                                         .into()
                                                     })
-                                                    .text_size(px(12.0))
-                                                    .line_height(relative(1.5))
+                                                    .text_size(title_size)
+                                                    .line_height(title_height)
                                                     // Past sessions stay listed but read dimmer than live ones.
                                                     .when(!live, |el| el.text_color(Theme::global().TEXT_DIM));
                                                 // A working session's title breathes in step
@@ -6412,7 +6414,7 @@ impl Workspace {
                                                 .items_center()
                                                 .gap_2()
                                                 .min_w_0()
-                                                .text_size(px(9.0))
+                                                .text_size(crate::text_px(9.0))
                                                 .text_color(Theme::global().TEXT_DIM)
                                                 .child(
                                                     div()
@@ -8818,7 +8820,7 @@ impl Render for Workspace {
                 el.child(folder_surface::background(self.folder_frame.clone()))
             })
             .font_family(Theme::global().FONT_UI)
-            .text_size(px(14.0 * crate::config::get().appearance.text_scale))
+            .text_size(crate::text_px(14.0))
             .text_color(Theme::global().TEXT)
             .track_focus(&self.focus_handle)
             .capture_action(cx.listener(Self::toggle_voice))
@@ -10879,6 +10881,17 @@ mod tests {
     fn sidebar_title_lengths_keep_normal_font_size_and_equal_row_heights(
         cx: &mut gpui::TestAppContext,
     ) {
+        check_sidebar_titles(cx, 18.0);
+    }
+
+    #[gpui::test]
+    fn sidebar_titles_follow_text_scale_without_clipping(cx: &mut gpui::TestAppContext) {
+        crate::TEST_TEXT_SCALE.set(Some(1.5));
+        check_sidebar_titles(cx, 27.0);
+        crate::TEST_TEXT_SCALE.set(None);
+    }
+
+    fn check_sidebar_titles(cx: &mut gpui::TestAppContext, expected_height: f32) {
         cx.update(|cx| {
             crate::bind_workspace_keys(cx);
         });
@@ -10903,15 +10916,14 @@ mod tests {
             cx.notify();
         });
         vcx.run_until_parked();
-        // At 12px with 1.5 line height, every title occupies 18px. Long
-        // titles must truncate at that size, never shrink to fit the row.
+        // Long titles must truncate at the configured size, never shrink to fit the row.
         for selector in [
             "sidebar-session-title-0",
             "sidebar-session-title-1",
             "sidebar-session-title-2",
         ] {
             let title = vcx.debug_bounds(selector).unwrap();
-            assert_eq!(title.size.height, px(18.0));
+            assert_eq!(title.size.height, px(expected_height));
         }
         let short = vcx.debug_bounds("sidebar-session-0").unwrap();
         for selector in ["sidebar-session-1", "sidebar-session-2"] {
