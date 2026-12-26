@@ -40,7 +40,9 @@ change app settings or send a message. The user can tell the agent their choice.
 
 - Right-click the preview to show or hide its controls. By default only the document appears.
 - **CSS** opens the styling controls for this preview. **Desktop theme** follows
-  the selected app palette. **Original** removes that preset. Type additional
+  the app's light or dark setting with black ink on white or its inverse.
+  Fonts and drawn details are bundled for offline use. **Original** removes
+  the preset and its assets but keeps your overrides. Type additional
   rules and choose **Apply CSS** to restyle the current document without
   resetting its controls. **Reset** clears overrides and restores the preset.
   Overrides are local to the mounted card, not saved to history or copied with
@@ -49,6 +51,10 @@ change app settings or send a message. The user can tell the agent their choice.
   Use `var(--jc-bg, white)`, `var(--jc-text, black)` and `var(--jc-accent, teal)`
   to follow the app theme with standalone fallbacks. Also available: `--jc-muted`,
   `--jc-surface`, `--jc-border`, `--jc-link`, `--jc-font`, `--jc-mono`.
+- Plain tables get alternating rows. A labeled `<progress value="16" max="38">16</progress>`
+  uses the website's drawn bars. Add `data-winner` for a darker cross-hatch.
+  Refresh the three generated stylesheets from the website checkout with
+  `node tools/preview-theme.mjs --write ../jcode-desktop`.
 - Native message card with **Source**, **Copy**, **Expand/Collapse**, and
   **Pause/Retry** controls. Copy copies source, not browser-selected text.
 - Browser-rendered pixels at 2x density, clipped and laid out by GPUI. A private

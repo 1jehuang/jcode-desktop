@@ -105,8 +105,11 @@ class EnvelopeTests(unittest.TestCase):
 
     def test_css_is_data(self):
         self.assertNotIn('<', runtime.css_literal('</script><script>alert(1)</script>'))
+        runtime.envelope('', 'x' * 32768, 'x' * (96 * 1024), True)
         with self.assertRaises(ValueError):
-            runtime.envelope('', '界' * 12000)
+            runtime.envelope('', '界' * 10923)
+        with self.assertRaises(ValueError):
+            runtime.envelope('', assets='x' * (96 * 1024 + 1))
 
     def test_policy_blocks_connections_and_files(self):
         for rule in ("default-src 'none'", "connect-src 'none'", "worker-src 'none'", "form-action 'none'", "base-uri 'none'"):
@@ -150,18 +153,50 @@ class BrowserTests(unittest.TestCase):
             samples.append((time.monotonic() - start)*1000)
         print(f'Median click to decoded frame: {statistics.median(samples):.1f} ms')
 
+    def test_bundled_ink_switches_live_and_original_detaches_fonts(self):
+        light = RUNTIME.with_name('html_preview.css').read_text()
+        dark = light + '\n' + RUNTIME.with_name('html_preview_dark.css').read_text()
+        assets = RUNTIME.with_name('html_preview_assets.css').read_text()
+        self.assertLessEqual(len(dark.encode()) + 16384, 32768)
+        # Paint computed text color only after a bundled face actually loads.
+        self.browser.send(type='load', css=light, assets=assets, themed=True, html='''
+            <body>Ink <canvas></canvas><script>
+            const ctx = document.querySelector('canvas').getContext('2d');
+            function sample() {
+                const faces = Array.from(document.fonts);
+                if (!faces.length || faces.some(face => face.status === 'loaded')) {
+                    ctx.fillStyle = faces.length ? getComputedStyle(document.body).color : 'lime';
+                    ctx.fillRect(0, 0, 300, 150);
+                }
+                requestAnimationFrame(sample);
+            }
+            sample();
+            </script>''')
+        def expect(rgb):
+            self.browser.frame(lambda image: any(color == rgb and count > 10000
+                                                 for count, color in image.getcolors(10000) or []))
+        expect((17, 17, 17))
+        self.browser.send(type='style', css=dark + ' ' * 16384, themed=True)
+        expect((255, 255, 255))
+        self.browser.send(type='style', css='', themed=False)
+        expect((0, 255, 0))
+        self.browser.send(type='style', css=light, themed=True)
+        expect((17, 17, 17))
+
     def test_live_css_keeps_state_and_transitions(self):
-        self.browser.send(type='load', css='@layer preset {body{background:red}}',
+        self.browser.send(type='load', themed=True,
+            css=RUNTIME.with_name('html_preview.css').read_text(),
+            assets=RUNTIME.with_name('html_preview_assets.css').read_text(),
             html="""<!doctype html><style>body{background:blue;height:400px;transition:background .35s}
             body.active{border:20px solid black}</style><body onclick="this.className='active'">""")
         self.browser.frame(lambda i: i.getpixel((500,500)) == (0,0,255))
         self.browser.click(250,250)
-        self.browser.frame(lambda i: i.getpixel((30,30)) == (0,0,0))
+        self.browser.frame(lambda i: i.getpixel((45,45)) == (0,0,0))
         time.sleep(1.1)  # Wake the idle renderer with a style update.
         self.browser.send(type='style', css='body{background:red}')
         self.browser.frame(lambda i: 0 < i.getpixel((500,500))[0] < 255)
         final = self.browser.frame(lambda i: i.getpixel((500,500)) == (255,0,0))
-        self.assertEqual(final.getpixel((30,30)), (0,0,0))
+        self.assertEqual(final.getpixel((45,45)), (0,0,0))
 
     def test_document_cannot_escape_or_make_network_requests(self):
         requests = []

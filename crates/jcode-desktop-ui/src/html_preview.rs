@@ -76,6 +76,7 @@ impl Worker {
     fn start(
         source: String,
         css: String,
+        themed: bool,
         ids: crate::image_cache::ImageIds,
     ) -> Result<(Self, async_channel::Receiver<Update>), String> {
         if source.len() > MAX_SOURCE {
@@ -99,7 +100,7 @@ impl Worker {
         let (updates, output) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _slot = slot;
-            let result = run_worker(source, css, receiver, updates.clone(), ids);
+            let result = run_worker(source, css, themed, receiver, updates.clone(), ids);
             if let Err(error) = result {
                 let _ = updates.force_send(Update::Error(error));
             }
@@ -127,6 +128,7 @@ fn read_frame(reader: &mut impl Read, header: &Value) -> std::io::Result<image::
 fn run_worker(
     source: String,
     css: String,
+    themed: bool,
     commands: mpsc::Receiver<Value>,
     updates: async_channel::Sender<Update>,
     ids: crate::image_cache::ImageIds,
@@ -204,8 +206,14 @@ fn run_worker(
         };
     let started = Instant::now();
     let result = (|| {
-        write_command(&mut stdin, &json!({"type":"load", "html":source,"css":css}))
-            .map_err(|e| e.to_string())?;
+        write_command(
+            &mut stdin,
+            &json!({
+                "type":"load", "html":source, "css":css, "themed":themed,
+                "assets":include_str!("html_preview_assets.css"),
+            }),
+        )
+        .map_err(|e| e.to_string())?;
         loop {
             match commands.recv_timeout(Duration::from_millis(100)) {
                 Ok(value) => write_command(&mut stdin, &value).map_err(|e| e.to_string())?,
@@ -323,6 +331,7 @@ impl Preview {
         match Worker::start(
             self.source.clone(),
             self.styles.css(),
+            self.styles.themed,
             crate::image_cache::ImageIds::get(cx),
         ) {
             Ok((worker, updates)) => {
@@ -633,6 +642,7 @@ mod tests {
             Worker::start(
                 "x".repeat(MAX_SOURCE + 1),
                 String::new(),
+                true,
                 crate::image_cache::ImageIds::default()
             )
             .is_err()

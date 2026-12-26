@@ -27,7 +27,9 @@ def css_literal(css):
     return json.dumps(css).replace('<', r'\u003c')
 
 
-def envelope(source, css=''):
+def envelope(source, css='', assets='', themed=False):
+    if not isinstance(assets, str) or len(assets.encode('utf-8')) > 96 * 1024:
+        raise ValueError('Expected up to 96 KiB of bundled assets')
     if len(source.encode('utf-8')) > MAX_SOURCE:
         raise ValueError('HTML preview exceeds 256 KiB')
     child = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + CHILD_CSP + '">'
@@ -35,12 +37,19 @@ def envelope(source, css=''):
     # so unlayered overrides win ties with rules in the document head.
     child += ('''<style></style><script>(()=>{
         const sheet = document.currentScript.previousElementSibling;
-        sheet.textContent = ''' + css_literal(css) + ''';
+        const assets = document.createElement('style');
+        assets.textContent = ''' + json.dumps(assets).replace('<', r'\u003c') + ''';
+        function apply(css, themed) {
+            if (themed && !assets.isConnected) sheet.before(assets);
+            if (!themed) assets.remove();
+            sheet.textContent = css;
+        }
+        apply(''' + css_literal(css) + ',' + json.dumps(themed is True) + ''');
         addEventListener('DOMContentLoaded', () => document.documentElement.append(sheet));
         addEventListener('message', event => {
             if (event.source === parent && typeof event.data?.previewCSS === 'string') {
                 event.stopImmediatePropagation();
-                sheet.textContent = event.data.previewCSS;
+                apply(event.data.previewCSS, event.data.themed);
             }
         }, true);
     })()</script>''' + source)
@@ -235,7 +244,7 @@ def run(display):
     def apply_style():
         if state['ready'] and state['css'] is not None:
             script = ("document.querySelector('iframe').contentWindow.postMessage({previewCSS:"
-                      + state['css'] + "}, '*');undefined")
+                      + state['css'] + ',themed:' + json.dumps(state['themed']) + "}, '*');undefined")
             view.evaluate_javascript(script, -1, None, None, None, None)
             state['css'] = None
 
@@ -262,11 +271,13 @@ def run(display):
         nonlocal pointer_down, focus_pending
         kind = value.get('type')
         if kind == 'load':
-            document = envelope(value['html'], value.get('css', ''))
+            document = envelope(value['html'], value.get('css', ''),
+                                value.get('assets', ''), value.get('themed'))
             state.update(ready=False, css=None, last=None)
             view.load_html(document, None)
         elif kind == 'style':
             state['css'] = css_literal(value['css'])
+            state['themed'] = value.get('themed') is True
             apply_style()
         elif kind == 'resize':
             width = max(240, min(1600, int(value['width'])))

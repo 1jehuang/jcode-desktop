@@ -1,38 +1,18 @@
 use super::*;
-use gpui::{Div, Rgba, Stateful};
+use gpui::{Div, Stateful};
 
 const MAX_CSS: usize = 16 * 1024;
 
-fn hex(c: Rgba) -> String {
-    let channel = |v: f32| (v * 255.).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        channel(c.r),
-        channel(c.g),
-        channel(c.b)
-    )
-}
+const LIGHT: &str = include_str!("html_preview.css");
+const DARK: &str = include_str!("html_preview_dark.css");
 
 fn theme_css(theme: &Theme) -> String {
     let bg = theme.PANEL_BG;
-    let scheme = if bg.r + bg.g + bg.b < 1.5 {
-        "dark"
+    if bg.r + bg.g + bg.b < 1.5 {
+        format!("{LIGHT}\n{DARK}")
     } else {
-        "light"
-    };
-    format!(
-        "@layer jcode {{ :root {{ color-scheme:{scheme}; --jc-bg:{}; --jc-surface:{}; --jc-text:{}; --jc-muted:{}; --jc-border:{}; --jc-accent:{}; --jc-link:{}; --jc-font:{:?},system-ui,sans-serif; --jc-mono:{:?},monospace; }} }}\n{}",
-        hex(bg),
-        hex(theme.USER_BG),
-        hex(theme.TEXT),
-        hex(theme.TEXT_DIM),
-        hex(theme.PANEL_BORDER),
-        hex(theme.ACCENT),
-        hex(theme.LINK),
-        theme.FONT_UI,
-        theme.FONT_MONO,
-        include_str!("html_preview.css")
-    )
+        LIGHT.to_owned()
+    }
 }
 
 pub(super) fn pill(id: &'static str, label: &'static str, active: bool) -> Stateful<Div> {
@@ -89,7 +69,7 @@ impl Styles {
 impl Preview {
     pub(super) fn sync_style(&mut self) {
         self.styles.preset = Theme::active_preset();
-        self.send(json!({"type":"style", "css":self.styles.css()}));
+        self.send(json!({"type":"style", "css":self.styles.css(), "themed":self.styles.themed}));
     }
 
     pub(super) fn style_controls(&mut self, cx: &mut Context<Self>) -> Div {
@@ -181,9 +161,9 @@ mod tests {
     fn preset_tracks_palette_and_overrides_follow_base_rules() {
         let dark = theme_css(Theme::preview(ThemePreset::NeutralDark));
         let light = theme_css(Theme::preview(ThemePreset::NeutralLight));
-        assert!(dark.contains("color-scheme:dark"));
-        assert!(light.contains("color-scheme:light"));
-        assert!(light.contains("--jc-accent:#"));
+        assert_eq!(light, LIGHT);
+        assert!(dark.starts_with(LIGHT) && dark.ends_with(DARK));
+        assert!(dark.len() + MAX_CSS <= 32 * 1024);
         let mut styles = Styles {
             overrides: "body { color: red }".into(),
             ..Default::default()
