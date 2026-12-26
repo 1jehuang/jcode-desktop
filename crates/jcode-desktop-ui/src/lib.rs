@@ -73,6 +73,20 @@ pub(crate) use jcode_desktop_voice::{global_voice_overlay, global_voice_session}
 
 use gpui::{App, KeyBinding, Window};
 
+#[cfg(test)]
+thread_local! {
+    // GPUI tests share an immutable process-wide config. Override only the render thread.
+    static TEST_TEXT_SCALE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Explicit pixel sizes override the workspace font, so scale them at the point of use.
+fn text_px(base: f32) -> gpui::Pixels {
+    let scale = config::get().appearance.text_scale;
+    #[cfg(test)]
+    let scale = TEST_TEXT_SCALE.get().unwrap_or(scale);
+    gpui::px(base * scale)
+}
+
 /// Advertise this generation's display version through the harness crate,
 /// which has no access to the UI build script's metadata.
 pub(crate) fn init_harness() {
