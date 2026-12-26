@@ -15,6 +15,19 @@ fn main() {
 
     let manifest = env::var_os("CARGO_MANIFEST_DIR").expect("missing manifest directory");
     let root = Path::new(&manifest).join("../..");
+    // Older pinned runtimes lack the safe deletion API. Hide the action there.
+    let session = root.join("../jcode/crates/jcode-base/src/session.rs");
+    println!("cargo:rustc-check-cfg=cfg(has_session_deletion)");
+    println!("cargo:rerun-if-changed={}", session.display());
+    let deletion = session.with_extension("").join("deletion.rs");
+    if deletion.exists() {
+        println!("cargo:rerun-if-changed={}", deletion.display());
+    }
+    if fs::read_to_string(session).is_ok_and(|s| s.lines().any(|l| l == "pub mod deletion;"))
+        && fs::read_to_string(deletion).is_ok_and(|s| s.contains("pub fn guard_session_read("))
+    {
+        println!("cargo:rustc-cfg=has_session_deletion");
+    }
     let base = build_version::root_package_version(&root).unwrap_or_else(|| {
         env::var("CARGO_PKG_VERSION").expect("Cargo package version is missing")
     });
