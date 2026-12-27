@@ -381,6 +381,73 @@ fn protects_voice_rename_and_live_activity_even_with_idle_status(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn reload_needs_fresh_history_but_not_a_second_idle_event(cx: &mut gpui::TestAppContext) {
+    let (w, vcx, commands) = setup(cx, &[("chat", 0), ("other", 0)], 1);
+    w.update(vcx, |w, cx| {
+        w.slots[0].panel.update(cx, |p, cx| {
+            let snapshot = p.snapshot_for_reload(cx);
+            p.restore_snapshot(snapshot, cx);
+        });
+        w.apply(
+            Update::SessionConnected {
+                session_id: "chat".into(),
+            },
+            cx,
+        );
+        assert!(!w.slots[0].panel.read(cx).history_loaded());
+        request(w, "chat", cx);
+    });
+    assert!(commands.try_recv().is_err(), "cached history is not enough");
+    w.update(vcx, |w, cx| {
+        assert!(!w.slots[0].closing);
+        w.apply(
+            Update::History {
+                session_id: "chat".into(),
+                messages: vec![],
+                images: vec![],
+            },
+            cx,
+        );
+        assert_eq!(w.slots[0].panel.read(cx).status, "connected");
+        request(w, "chat", cx);
+    });
+    only_unwatch(&commands, "chat");
+    w.read_with(vcx, |w, _| {
+        assert!(w.slots[0].closing);
+        assert!(!w.slots[1].closing);
+    });
+}
+
+#[gpui::test]
+fn reattached_panels_still_protect_work_and_drafts(cx: &mut gpui::TestAppContext) {
+    let (w, vcx, commands) = setup(cx, &[("chat", 0)], 0);
+    w.update(vcx, |w, cx| {
+        let panel = w.slots[0].panel.clone();
+        panel.update(cx, |p, _| p.status = "connected".into());
+        for phase in ["streaming", "Retrying request", "connecting"] {
+            panel.update(cx, |p, _| p.connection_phase = phase.into());
+            assert!(!panel.read(cx).can_close_from_mobile(cx));
+        }
+        panel.update(cx, |p, _| p.connection_phase.clear());
+        w.set_daemon_running(HashSet::from(["chat".into()]), cx);
+        request(w, "chat", cx);
+    });
+    w.update(vcx, |w, cx| {
+        assert!(!w.slots[0].closing);
+        w.set_daemon_running(HashSet::new(), cx);
+        request(w, "chat", cx);
+        w.slots[0]
+            .panel
+            .read(cx)
+            .input
+            .clone()
+            .update(cx, |i, cx| i.set_content("still typing".into(), cx));
+    });
+    assert!(commands.try_recv().is_err());
+    assert!(!w.read_with(vcx, |w, _| w.slots[0].closing));
+}
+
+#[gpui::test]
 fn a_deferred_close_cannot_remove_a_replaced_window_root(cx: &mut gpui::TestAppContext) {
     let (old, vcx, commands) = setup(cx, &[("chat", 0)], 0);
     let replacement = old.update_in(vcx, |w, window, cx| {

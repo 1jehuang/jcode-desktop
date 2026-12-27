@@ -3310,7 +3310,11 @@ impl Panel {
             && !self.demo
             && !self.transcript_only
             && self.history_loaded()
-            && !self.is_busy()
+            // A reload can finish reattaching without another idle event.
+            // The daemon and worker already checked this attachment is idle.
+            // Require fresh history above and recheck local activity below.
+            && matches!(self.status.as_str(), "idle" | "connected")
+            && !self.activity_active()
             && matches!(self.connection_phase.as_str(), "" | "connected")
             && self.tool_started.is_empty()
             && !self.items.iter().any(|item| {
