@@ -25,6 +25,8 @@ pub(crate) mod resume;
 mod menu;
 #[path = "workspace_single_panel.rs"]
 mod single_panel;
+#[path = "workspace_mobile_close.rs"]
+mod mobile_close;
 
 #[path = "workspace_global_voice.rs"]
 mod global_voice;
@@ -763,6 +765,7 @@ pub struct Workspace {
     sidebar_chrome: Option<Entity<SidebarChrome>>,
     sidebar_panel_metadata: Option<Entity<HashMap<gpui::EntityId, SidebarPanelMetadata>>>,
     bridge: Bridge,
+    bridge_window: Option<gpui::AnyWindowHandle>,
     remotes: remotes::Machines,
     host: HostHandle,
     /// Launch-only presentation, independent of persisted workspace preferences.
@@ -1118,6 +1121,7 @@ impl Workspace {
             sidebar_chrome: None,
             sidebar_panel_metadata: None,
             bridge,
+            bridge_window: Some(window.window_handle()),
             host,
             single_panel,
             launch: launch.clone(),
@@ -1515,6 +1519,7 @@ impl Workspace {
             sidebar_chrome: None,
             sidebar_panel_metadata: None,
             bridge: harness::spawn_inert(),
+            bridge_window: None,
             host: HostHandle::inert(),
             single_panel: false,
             launch: Default::default(),
@@ -2410,7 +2415,15 @@ impl Workspace {
                     }
                 }
             }
+            Update::MobileSessionClose(request) => {
+                self.request_mobile_close(request, cx);
+                return false;
+            }
             Update::Event { session_id, event } => {
+                // An unscoped control event is never a transcript update.
+                if matches!(event, jcode_sdk::ApiEvent::MobileSessionCloseRequested { .. }) {
+                    return false;
+                }
                 if let jcode_sdk::ApiEvent::SidePanelState { snapshot, .. } = &event {
                     return self.apply_side_panel(&session_id, snapshot, cx);
                 }
@@ -4055,7 +4068,13 @@ impl Workspace {
         }
         self.learned("close_panel", cx);
         crate::sounds::play(crate::sounds::Cue::PanelClose, cx);
-        let closed = self.active;
+        self.begin_panel_close(self.active, cx);
+        self.focus_active(window, cx);
+    }
+
+    /// Retire a specific surface without first selecting it or changing strips.
+    fn begin_panel_close(&mut self, closed: usize, cx: &mut Context<Self>) {
+        let row = self.slots[closed].row;
         let closed_id = self.slots[closed].panel.entity_id();
         self.slots[closed].closing = true;
         self.slots[closed].close_progress.set(0.0, Instant::now());
@@ -4076,7 +4095,7 @@ impl Workspace {
             self.previous = None;
         }
         let remaining: Vec<_> = self
-            .row_indices(self.active_row)
+            .row_indices(row)
             // Dismissed slots remain mounted for their fade. In particular,
             // closing from the right must not return to the fading neighbour
             // on the next key repeat.
@@ -4092,6 +4111,16 @@ impl Workspace {
                 slot.animated_width.set(1.0, Instant::now());
                 slot.restore_fraction = None;
             }
+        }
+        self.camera_dirty[row] = true;
+        cx.notify();
+        if self.active != closed || row != self.active_row {
+            if self.row_focus[row] == Some(closed_id) {
+                self.row_focus[row] = (!remaining.is_empty()).then(|| {
+                    self.slots[focus_after_close(closed, &remaining)].panel.entity_id()
+                });
+            }
+            return;
         }
         self.active = if self.single_panel {
             0
@@ -4112,9 +4141,6 @@ impl Workspace {
             .get(self.active)
             .filter(|slot| slot.row == self.active_row && !slot.closing)
             .map(|slot| slot.panel.entity_id());
-        self.retarget_camera();
-        self.focus_active(window, cx);
-        cx.notify();
     }
 
     fn remove_finished_closing_panels(
@@ -4137,6 +4163,7 @@ impl Workspace {
         if finished.is_empty() {
             return;
         }
+        let active_row_changed = finished.iter().any(|&i| self.slots[i].row == self.active_row);
         for index in finished.into_iter().rev() {
             self.slots.remove(index);
         }
@@ -4147,10 +4174,12 @@ impl Workspace {
                     .position(|slot| slot.panel.entity_id() == id)
             })
             .unwrap_or_else(|| self.slots.len().saturating_sub(1));
-        if self.slots.is_empty() {
-            window.focus(&self.focus_handle, cx);
+        if active_row_changed {
+            if self.slots.is_empty() {
+                window.focus(&self.focus_handle, cx);
+            }
+            self.retarget_camera();
         }
-        self.retarget_camera();
     }
 
     fn toggle_overview(&mut self, _: &ToggleOverview, window: &mut Window, cx: &mut Context<Self>) {

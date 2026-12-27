@@ -3301,6 +3301,36 @@ impl Panel {
         self.status != "idle" || self.activity_active()
     }
 
+    /// Unlike a local dismissal, a linked phone must never discard local work.
+    pub(crate) fn can_close_from_mobile(&self, cx: &App) -> bool {
+        self.can_fork()
+            && self.session_id != "terminal"
+            && self.applet.is_none()
+            && self.todoist.is_none()
+            && !self.demo
+            && !self.transcript_only
+            && self.history_loaded()
+            && !self.is_busy()
+            && matches!(self.connection_phase.as_str(), "" | "connected")
+            && self.tool_started.is_empty()
+            && !self.items.iter().any(|item| {
+                matches!(
+                    item,
+                    Item::BackgroundTask { done: false, .. } | Item::Tool { done: false, .. }
+                )
+            })
+            && !self.has_queued_prompts()
+            && self.pending_users.is_empty()
+            && self.local_echoes.is_empty()
+            && !self.pending_follow_up()
+            && self.pending_effort.is_none()
+            && self.pending_save_requests == 0
+            && self.login.is_none()
+            && !self.voice_active()
+            && !self.jarvis_active()
+            && !self.input.read(cx).has_unsent_input()
+    }
+
     /// A compact, presentation-neutral summary for the workspace minimap.
     /// The transcript remains the source of truth, so todo progress keeps
     /// working across live updates without duplicating state in `Workspace`.

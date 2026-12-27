@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) struct Editor {
     // Capture identity, not the active index: navigation may change while editing.
-    target: Entity<Panel>,
+    pub(super) target: Entity<Panel>,
     input: Entity<PromptInput>,
     error: Option<String>,
 }

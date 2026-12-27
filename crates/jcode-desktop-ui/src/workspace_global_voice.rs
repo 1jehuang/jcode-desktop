@@ -124,6 +124,12 @@ fn spawn_args(own: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::Os
 }
 
 impl State {
+    pub(super) fn pending_for(&self, panel: gpui::EntityId) -> bool {
+        self.pending_target
+            .as_ref()
+            .is_some_and(|target| target.entity_id() == panel)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn ready(&self) -> bool {
         self.listener.as_ref().is_some_and(Listener::ready)

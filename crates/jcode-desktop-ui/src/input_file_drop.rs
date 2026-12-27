@@ -21,7 +21,8 @@ pub(crate) fn path_text(paths: &[PathBuf]) -> String {
 }
 
 impl PromptInput {
-    pub(crate) fn choose_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_file_pickers += 1;
         let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -30,13 +31,16 @@ impl PromptInput {
         });
         cx.spawn_in(window, async move |input, cx| {
             let result = selection.await;
-            let _ = input.update_in(cx, |input, window, cx| match result {
-                Ok(Ok(Some(paths))) => input.drop_files(&paths, window, cx),
-                Ok(Ok(None)) => {}
-                _ => {
-                    input.attachment_notice =
-                        Some("File picker unavailable. Drag files here instead.".into());
-                    cx.notify();
+            let _ = input.update_in(cx, |input, window, cx| {
+                input.pending_file_pickers -= 1;
+                match result {
+                    Ok(Ok(Some(paths))) => input.drop_files(&paths, window, cx),
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        input.attachment_notice =
+                            Some("File picker unavailable. Drag files here instead.".into());
+                        cx.notify();
+                    }
                 }
             });
         })

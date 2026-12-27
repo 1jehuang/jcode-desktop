@@ -124,6 +124,11 @@ pub(in crate::panel) fn auto_poke_notice_text(message: &str) -> String {
 }
 
 impl Panel {
+    pub(in crate::panel) fn pending_follow_up(&self) -> bool {
+        let poke = &self.prompt_queue.auto_poke;
+        poke.ready.is_some() || poke.awaiting_state.is_some()
+    }
+
     fn auto_poke_blocked(&self) -> bool {
         self.prompt_queue.paused
             || self.prompt_queue.waiting_for_connection

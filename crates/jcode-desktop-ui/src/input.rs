@@ -175,6 +175,7 @@ pub struct PromptInput {
     history_index: Option<usize>,
     live_draft: String,
     attachments: Vec<Attachment>,
+    pending_file_pickers: usize,
     model_menu_draft: Option<(SharedString, Vec<Attachment>)>,
     attachment_notice: Option<SharedString>,
     /// Short-lived feedback such as `Effort: High`, cleared by a timer.
@@ -464,6 +465,17 @@ impl PromptInput {
         .map(|count| format!("{count} attached").into());
     }
 
+    /// A history entry or model picker can temporarily hide the real draft.
+    /// Check in place, without cloning potentially large image/video payloads.
+    pub(crate) fn has_unsent_input(&self) -> bool {
+        !self.content.is_empty()
+            || !self.attachments.is_empty()
+            || self.pending_file_pickers != 0
+            || !self.live_draft.is_empty()
+            || self.model_menu_draft.is_some()
+            || self.voice_preview.is_some()
+    }
+
     pub fn snapshot(&self) -> PromptInputSnapshot {
         // A transient picker must never replace the user's persisted draft.
         let (content, attachments) = self
@@ -567,6 +579,7 @@ impl PromptInput {
             history_index: None,
             live_draft: String::new(),
             attachments: Vec::new(),
+            pending_file_pickers: 0,
             model_menu_draft: None,
             attachment_notice: None,
             transient_notice: None,

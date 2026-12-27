@@ -205,6 +205,107 @@ fn wait_update(updates: &UpdateReceiver, predicate: impl Fn(&Update) -> bool) ->
 }
 
 #[test]
+fn mobile_close_only_reaches_the_current_idle_local_worker() {
+    let deadline = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 12_000;
+    let request = |id: &str, expires_at_ms| ApiEvent::MobileSessionCloseRequested {
+        session_id: id.into(),
+        expires_at_ms,
+    };
+    let status = |value: &str, queued| ApiEvent::SessionStatus {
+        session_id: "same-id".into(),
+        status: value.into(),
+        pending_soft_interrupts: Some(queued),
+    };
+    let barrier = || ApiEvent::ConnectionPhase {
+        session_id: "same-id".into(),
+        phase: "barrier".into(),
+    };
+    let next = |updates: &UpdateReceiver| {
+        wait_update(updates, |u| {
+            matches!(
+                u,
+                Update::MobileSessionClose(_)
+                    | Update::Event {
+                        event: ApiEvent::ConnectionPhase { .. }
+                            | ApiEvent::MobileSessionCloseRequested { .. },
+                        ..
+                    }
+            )
+        })
+    };
+    for id in ["same-id", "ssh://example.test/same-id"] {
+        let (client, server) = Server::new();
+        let (commands, rx) = channel();
+        let (tx, updates) = update_channel();
+        let (control, _rx) = channel();
+        let bridge = Bridge {
+            _lifetime: Arc::new(BridgeLifetime(control.clone())),
+            commands: control,
+            updates,
+        };
+        let worker = std::thread::spawn(move || session_worker(id.into(), rx, tx, Some(client)));
+        wait_update(&bridge.updates, |u| matches!(u, Update::History { .. }));
+        server.event(request("wrong", deadline));
+        server.event(request("same-id", 1));
+        server.event(request("same-id", u64::MAX));
+        server.event(status("running", 0));
+        server.event(request("same-id", deadline));
+        server.event(status("idle", 1));
+        server.event(request("same-id", deadline));
+        server.event(status("idle", 0));
+        server.event(barrier());
+        assert!(matches!(
+            next(&bridge.updates),
+            Update::Event {
+                event: ApiEvent::ConnectionPhase { .. },
+                ..
+            }
+        ));
+
+        server.event(request("same-id", deadline));
+        server.event(barrier());
+        if remote::is_remote(id) {
+            assert!(matches!(
+                next(&bridge.updates),
+                Update::Event {
+                    event: ApiEvent::ConnectionPhase { .. },
+                    ..
+                }
+            ));
+            commands.send(SessionCommand::Stop).unwrap();
+            worker.join().unwrap();
+            continue;
+        }
+        let Update::MobileSessionClose(close) = next(&bridge.updates) else {
+            panic!("missing local control")
+        };
+        assert_eq!(close.target(&bridge), Some(id));
+        assert!(matches!(
+            next(&bridge.updates),
+            Update::Event {
+                event: ApiEvent::ConnectionPhase { .. },
+                ..
+            }
+        ));
+        server.event(status("running", 0));
+        server.event(status("idle", 0));
+        server.event(request("same-id", deadline));
+        let Update::MobileSessionClose(new) = next(&bridge.updates) else {
+            panic!("missing new control")
+        };
+        assert!(close.target(&bridge).is_none());
+        assert_eq!(new.target(&bridge), Some(id));
+        commands.send(SessionCommand::Stop).unwrap();
+        worker.join().unwrap();
+        assert!(new.target(&bridge).is_none());
+    }
+}
+
+#[test]
 fn remote_worker_routes_every_native_operation_and_namespaces_outputs() {
     let ui_id = remote::namespace("user@desktop", "same-id");
     let (client, server) = Server::new();

@@ -14,6 +14,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use jcode_sdk::{ApiEvent, ConnectOptions, JcodeClient, LaunchOptions, SessionInfo};
@@ -74,6 +75,9 @@ mod transport {
 mod disconnect;
 #[path = "harness_history.rs"]
 mod history;
+#[path = "harness_mobile_close.rs"]
+mod mobile_close;
+pub use mobile_close::MobileSessionClose;
 #[path = "harness_recovery.rs"]
 mod recovery;
 
@@ -129,6 +133,8 @@ pub enum Update {
         session_id: String,
         event: ApiEvent,
     },
+    /// A local attachment control. Never treat it as transcript activity.
+    MobileSessionClose(MobileSessionClose),
     /// Sending a message failed before the harness accepted it.
     SendFailed {
         session_id: String,
@@ -357,6 +363,10 @@ impl Drop for BridgeLifetime {
 
 impl Bridge {
     pub fn send(&self, command: Command) {
+        if let Command::Unwatch { session_id } = &command {
+            // Revoke queued requests now, even before the worker sees Stop.
+            mobile_close::unwatch(&self.updates.queue, session_id);
+        }
         let _ = self.commands.send(command);
     }
 
@@ -429,6 +439,7 @@ fn runtime_info_session(update: &Update) -> Option<&str> {
 struct UpdateQueue {
     pending: std::collections::BTreeMap<u64, Update>,
     runtime: HashMap<String, u64>,
+    watches: HashMap<String, Arc<()>>,
     sequence: u64,
     receivers: usize,
 }
@@ -437,6 +448,7 @@ struct UpdateQueue {
 struct UpdateSender {
     queue: std::sync::Arc<std::sync::Mutex<UpdateQueue>>,
     wake: async_channel::Sender<()>,
+    watch: Weak<()>,
 }
 
 struct UpdateReceiver {
@@ -458,6 +470,7 @@ fn update_channel() -> (UpdateSender, UpdateReceiver) {
         UpdateSender {
             queue: queue.clone(),
             wake: wake_tx,
+            watch: Weak::new(),
         },
         UpdateReceiver {
             queue,
@@ -579,6 +592,7 @@ impl Drop for UpdateReceiver {
             self.wake.close();
             queue.pending.clear();
             queue.runtime.clear();
+            queue.watches.clear();
         }
     }
 }
@@ -656,8 +670,12 @@ pub fn spawn_recording() -> (Bridge, Receiver<Command>) {
 }
 
 fn local_options(client_name: &str) -> ConnectOptions {
+    let mut name = format!("jcode-desktop-{client_name}/{}", crate::client_version());
+    if client_name == "panel" {
+        name.push_str("/mobile_session_close_v1");
+    }
     ConnectOptions {
-        client_name: format!("jcode-desktop-{client_name}/{}", crate::client_version()),
+        client_name: name,
         supports_inline_html: client_name == "panel" && crate::supports_inline_html(),
         ensure_runtime: false,
         // Temporarily disabled until inline tool responses have broader testing.
@@ -917,8 +935,9 @@ fn run_with_transports(
                     .name("jcode-bridge-create".into())
                     .spawn(move || {
                         loop {
+                            // The panel adopts this connection without another hello.
                             let result =
-                                spawn_profile::create(|| connect("create"), working_dir.clone());
+                                spawn_profile::create(|| connect("panel"), working_dir.clone());
                             match result {
                                 Ok((session, client)) => {
                                     let _ = internal.send(Command::CreatedInternal {
@@ -1044,6 +1063,9 @@ fn run_with_transports(
                 ensure_session_worker(&mut workers, session_id, &updates, &transports);
             }
             Command::Unwatch { session_id } => {
+                // Also cover an asynchronous creation/Watch that was still
+                // in the command queue when the UI sent Unwatch.
+                mobile_close::unwatch(&updates.queue, &session_id);
                 if let Some(worker) = workers.remove(&session_id) {
                     let _ = worker.send(SessionCommand::Stop);
                 }
@@ -1901,7 +1923,7 @@ fn spawn_session_worker(
     transports: &SessionTransports,
 ) -> Sender<SessionCommand> {
     let (tx, rx) = channel::<SessionCommand>();
-    let updates = updates.clone();
+    let updates = updates.for_panel(&session_id);
     let transports = transports.clone();
     std::thread::Builder::new()
         .name(format!("jcode-session-{session_id}"))
@@ -1917,7 +1939,7 @@ fn spawn_attached_session_worker(
     transports: &SessionTransports,
 ) -> Sender<SessionCommand> {
     let (tx, rx) = channel::<SessionCommand>();
-    let updates = updates.clone();
+    let updates = updates.for_panel(&session_id);
     let transports = transports.clone();
     std::thread::Builder::new()
         .name(format!("jcode-session-{session_id}"))
@@ -1977,6 +1999,7 @@ fn session_worker(
     updates: UpdateSender,
     initial_client: Option<JcodeClient>,
 ) {
+    let updates = updates.for_panel(&session_id);
     session_worker_with_transports(
         session_id,
         commands,
@@ -2101,6 +2124,7 @@ fn session_worker_with_connector(
     initial_client: Option<JcodeClient>,
     connector: impl FnMut(&remote::SessionAddress) -> jcode_sdk::Result<JcodeClient>,
 ) {
+    let updates = updates.for_panel(&session_id);
     session_worker_loop(
         session_id,
         commands,
@@ -2224,6 +2248,9 @@ fn session_worker_loop(
             session_id: real_id,
             processing: Cell::new(false),
         };
+        // A request may only survive this uninterrupted idle attachment.
+        let mut idle_attachment = None;
+        let mut pending_steers = false;
         // Activity from the dead transport must not suppress recovery on its
         // replacement. The new attachment supplies its own live state.
         let mut turn_active = false;
@@ -2322,6 +2349,7 @@ fn session_worker_loop(
                         content,
                         images,
                     } => {
+                        idle_attachment = None;
                         recovery.supersede();
                         // New input starts its own request and retry budget.
                         if turn_retry.user_sent() == jcode_sdk::RetryDecision::Cancelled {
@@ -2712,6 +2740,39 @@ fn session_worker_loop(
                 if event_session_id(&event).is_some_and(|id| id != real_id) {
                     continue;
                 }
+                if let ApiEvent::MobileSessionCloseRequested { expires_at_ms, .. } = event {
+                    if address.host.is_none()
+                        && !turn_active
+                        && !pending_steers
+                        && unaccepted_sends.is_empty()
+                        && pending.is_empty()
+                        && pending_model.is_none()
+                        && turn_retry.pending().is_none()
+                        && !client.is_closed()
+                    {
+                        updates.mobile_close(
+                            real_id,
+                            expires_at_ms,
+                            idle_attachment.get_or_insert_default(),
+                        );
+                    }
+                    continue;
+                }
+                match &event {
+                    ApiEvent::SessionStatus {
+                        pending_soft_interrupts: Some(count),
+                        ..
+                    } => {
+                        pending_steers = *count > 0;
+                    }
+                    ApiEvent::TurnDone {
+                        pending_soft_interrupts,
+                        ..
+                    } => {
+                        pending_steers = pending_soft_interrupts.unwrap_or_default() > 0;
+                    }
+                    _ => {}
+                }
                 if matches!(event, ApiEvent::History { .. }) {
                     history.loaded();
                 }
@@ -2772,6 +2833,9 @@ fn session_worker_loop(
                     unaccepted_sends.clear();
                 }
                 update_turn_activity(&event, &mut turn_active);
+                if turn_active || pending_steers {
+                    idle_attachment = None;
+                }
                 _detach.set_processing(turn_active);
                 let retry_decision = if matches!(&event, ApiEvent::SoftInterruptInjected {
                     display_role, content: Some(_), ..
@@ -2923,6 +2987,7 @@ fn event_session_id(event: &ApiEvent) -> Option<&str> {
         | ApiEvent::TurnStopped { session_id, .. }
         | ApiEvent::BackgroundProgress { session_id, .. }
         | ApiEvent::PeerUserMessage { session_id, .. }
+        | ApiEvent::MobileSessionCloseRequested { session_id, .. }
         | ApiEvent::SoftInterruptInjected { session_id, .. }
         | ApiEvent::MessageAccepted { session_id }
         | ApiEvent::PermissionRequest { session_id, .. }
