@@ -172,11 +172,12 @@ def main():
             time.sleep(0.05)
         raise AssertionError(f"timed out: {label}; navigation={navigation_state(state_path)}")
 
-    def settled(slot=None):
+    def settled(slot=None, row=None):
         return wait_until(lambda nav: not nav["tab_motion"] and not nav["camera_motion"]
+                          and (row is None or nav["active_row"] == row)
                           and (slot is None or (nav["focused_slot"] == slot
                                                and nav["keyboard_panel"] == slot)),
-                          f"settled focus and keyboard panel {slot}")
+                          f"settled focus and keyboard panel {slot}, row {row}")
 
     def native(*arguments):
         subprocess.run(["xdotool", *arguments], env=env, cwd=root, check=True, timeout=10)
@@ -273,7 +274,7 @@ def main():
         capture("middle-right", 3, repeat=3)
         assert {0, 5}.issubset(offscreen_slots(settled(3))), "middle pair did not clip end panels"
 
-        # Alternate ends to exercise collapsed tabs for clipped bodies. The final
+        # Alternate ends to exercise fixed marks for clipped bodies. The final
         # 3 -> 4 click checks a barely visible panel at the right canvas edge.
         for step, slot in enumerate((0, 5, 1, 4, 2, 3, 4), 1):
             before = settled()
@@ -294,11 +295,12 @@ def main():
         for slot, row in ((4, 2), (5, 2), (2, 1), (3, 1)):
             x = round(tab_targets(settled())[slot])
             native("mousemove", str(x), str(TAB_Y), "click", "1")
-            settled(slot)
-            for _ in range(row):
+            settled(slot, 0)
+            # A move keeps both focus and keyboard_panel. Wait for the new
+            # row too, or the previous settled frame can satisfy both checks.
+            for destination in range(1, row + 1):
                 native("key", "--clearmodifiers", "Super_L+shift+j")
-                settled(slot)
-            assert settled(slot)["active_row"] == row
+                settled(slot, destination)
         grouped = []
         for slot in (2, 0, 4, 3):
             x = round(tab_targets(settled())[slot])

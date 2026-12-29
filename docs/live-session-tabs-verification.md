@@ -1,6 +1,33 @@
-# Live-session folder tabs: verification
+# Live-session tabs: verification
 
-## Status-dot removal (2026-09-12)
+## Mobile-style ink strip
+
+The labeled folder tabs and emoji described in the historical runs below
+have been replaced. Look for 24px vertical marks, 28px center spacing in the
+selected group and 14px spacing in other groups when there is room. The
+underline follows keyboard and pointer selection. Hover a mark for its title
+and close action. The selected chat also offers rename (F2).
+
+With a current `target/debug/jcode-desktop`, use a fresh output directory on
+each run. These fixtures use private Xvfb displays and offline conversations:
+
+```sh
+python3 scripts/accept-live-tabs.py target/ink-nav
+python3 scripts/screenshot.py target/ink-light.png --no-build --panels 6 --theme neutral-light
+python3 scripts/screenshot.py target/ink-map.png --no-build --panels 4 --map-motion-interact
+python3 scripts/screenshot.py target/ink-groups.png --no-build --panels 4 --workspace-interact
+python3 scripts/screenshot.py target/ink-actions.png --no-build --transcript empty --tab-actions-interact
+python3 scripts/screenshot.py target/ink-rename.png --no-build --transcript empty --rename-interact
+```
+
+The navigation fixture compares the rendered stroke widths and underline with
+the actual click targets. It also selects chats whose panels are off screen.
+The workspace fixture checks the numbered groups against the minimap and
+keyboard focus. The rename fixture checks draft preservation, not server-side
+title persistence. Run the Rust tests for retargeting, reduced motion, dense
+layouts, progress and retained rendering.
+
+## Historical: status-dot removal (2026-09-12)
 
 The top-right status dots have been removed from session tabs. The animated
 working emoji remains, and minimap state colors and todo progress are unchanged.

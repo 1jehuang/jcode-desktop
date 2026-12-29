@@ -18,11 +18,12 @@ def verify(output, env, root):
     def native(*args):
         subprocess.run(["xdotool", *args], env=env, cwd=root, check=True, timeout=10)
 
-    def settled(slot=None):
+    def settled(slot=None, row=None):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             current = state()
             if (current and not current["camera_motion"] and not current["tab_motion"]
+                    and (row is None or current["active_row"] == row)
                     and (slot is None or current["focused_slot"] == slot)):
                 return current
             time.sleep(.01)
@@ -30,25 +31,31 @@ def verify(output, env, root):
 
     def click(slot):
         current = settled()
-        x = dict(current["tab_targets"])[slot] + 276
-        native("mousemove", str(round(x)), "34", "mousedown", "1")
+        x = current["viewport"][0] - current["canvas_width"] + dict(current["tab_targets"])[slot]
+        native("mousemove", str(round(x)), "20", "mousedown", "1")
         native("mouseup", "1")
         return settled(slot)
 
     # Make a real 2D map with an overflowing lower row, through native keys.
     for slot, row in [(0, 0), (1, 1), (2, 2), (3, 2)]:
         click(slot)
-        for _ in range(row):
+        for destination in range(1, row + 1):
             native("key", "super+shift+j")
-            time.sleep(.2)
+            settled(slot, destination)
         native("key", "super+f")
         time.sleep(.2)
+        settled(slot, row)
+    # Panels 2 and 3 passed through row 1 while moving down. Re-establish
+    # its remembered panel and camera before measuring vertical trips.
+    click(1)
     click(0)
     results = []
-    for slot in [3, 1, 0, 2, 3, 0]:
+    # Enter row 2 at its remembered rightmost panel, then explicitly move
+    # left within it. A click on a different, clipped panel must scroll X.
+    for slot in [3, 1, 0, 3, 2, 0]:
         before = settled()
-        x = dict(before["tab_targets"])[slot] + 276
-        native("mousemove", str(round(x)), "34", "mousedown", "1", "mouseup", "1")
+        x = before["viewport"][0] - before["canvas_width"] + dict(before["tab_targets"])[slot]
+        native("mousemove", str(round(x)), "20", "mousedown", "1", "mouseup", "1")
         samples = []
         frame = None
         deadline = time.monotonic() + .35

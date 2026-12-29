@@ -1,115 +1,108 @@
-"""Real rendered-pixel and native-input checks for workspace identity.
-
-Called only from screenshot.py's private Xvfb fixture. Saves each selected
-workspace frame and a measured JSON report next to the requested screenshot.
-"""
-from collections import Counter
-import itertools
+"""Native numbered workspace, minimap and ink checks on screenshot.py's Xvfb."""
 import json
 import math
-import subprocess
 import time
 
-from PIL import Image
+from default_directory_acceptance import NativeUI
 
 
-def distance(a, b):
-    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+def tab_centers(state):
+    left = state["viewport"][0] - state["canvas_width"]
+    return {slot: round(left + x) for slot, x in state["tab_targets"]}
 
 
-def blend(background, foreground, alpha):
-    return tuple(round(b * (1 - alpha) + f * alpha) for b, f in zip(background, foreground))
+def badge_center(width, row):
+    # The minimap's left-hand number is separate from its panel track.
+    return width - 131, round(23 + row * 22.25)
 
 
-def measure(image, targets, theme):
-    """Recognize workspace rails and selection from pixels, not navigation state."""
-    accents = ([(138, 180, 248), (128, 203, 196), (232, 184, 109), (196, 161, 237)]
-               if theme == "warm-neutral" else
-               [(36, 91, 156), (25, 104, 94), (128, 82, 16), (117, 64, 162)])
-    # Background is sampled from the empty canvas, away from panels and labels.
-    background = image.getpixel((800, 200))
-    expected = [(accent, blend(blend(background, accent, .05), accent, .65))
-                for accent in accents]
-    rails, identified = [], []
-    for slot in range(4):
-        x = round(targets[slot] + 276)
-        counts = Counter(image.crop((x - 25, 16, x + 25, 25)).getdata())
-        rail = max((color for color, count in counts.items() if count >= 40),
-                   key=lambda color: distance(color, background))
-        errors = [min(distance(rail, candidate) for candidate in variants) for variants in expected]
-        assert min(errors) <= 4, ("rail has no recognizable workspace identity", slot, rail, errors)
-        identified.append(errors.index(min(errors)))
-        rails.append(rail)
-    assert identified == list(range(4)), ("workspaces are not independently identifiable", identified)
-    separation = min(distance(a, b) for a, b in itertools.combinations(rails, 2))
-    assert separation >= 30, ("workspace accents are too similar", separation)
-    # A filled badge identifies selection even with the text removed. Inactive
-    # numbers have only a few accent-colored glyph pixels, not a solid fill.
-    fills = []
-    for row, accent in enumerate(accents):
-        y = round(23 + row * 22.25)
-        pixels = list(image.crop((1288, y - 7, 1306, y + 7)).getdata())
-        fills.append(sum(distance(pixel, accent) <= 4 for pixel in pixels) / len(pixels))
-    selected = [row for row, fill in enumerate(fills) if fill >= .65]
-    assert len(selected) == 1, ("selected workspace is visually ambiguous", fills)
-    assert all(fill < .15 for row, fill in enumerate(fills) if row != selected[0]), fills
-    return {"identified_workspaces": identified, "rail_rgb": rails,
-            "minimum_pairwise_rgb_distance": separation,
-            "badge_accent_fill_fraction": fills, "visually_selected_workspace": selected[0]}
+def measure(image, targets):
+    """Read selection independently from the marks, underline and minimap."""
+    assert sorted(targets, key=targets.get) == list(range(4)), "wrong workspace order"
+    background = image.getpixel((targets[0] - 40, 20))
+
+    def ink(x, y):
+        return math.dist(image.getpixel((x, y)), background) > 15
+
+    widths, underlines, numbers, fills = [], [], [], []
+    for row in range(4):
+        x = targets[row]
+        assert all(ink(x, y) for y in range(11, 29)), ("missing ink mark", row)
+        widths.append(sum(ink(i, 20) for i in range(x - 5, x + 6)))
+        if all(ink(x, y) for y in (34, 35)):
+            underlines.append(row)
+        # One number beside each group. The live click check below also
+        # verifies that each visible number activates the corresponding row.
+        pixels = sum(ink(i, y) for i in range(x - 30, x - 8) for y in range(10, 30))
+        assert pixels >= 6, ("missing workspace number", row)
+        numbers.append(pixels)
+        bx, by = badge_center(image.width, row)
+        paper = image.getpixel((bx + 11, by))
+        fill = sum(math.dist(image.getpixel((i, j)), paper) > 25
+                   for i in range(bx - 7, bx + 7) for j in range(by - 6, by + 6))
+        fills.append(fill / (14 * 12))
+    badges = [row for row, fill in enumerate(fills) if fill > .6]
+    assert len(badges) == 1, ("selected workspace is visually ambiguous", fills)
+    assert underlines == badges, ("underline does not match minimap", underlines, badges)
+    assert all(abs(w - (6 if i in badges else 3)) <= 1 for i, w in enumerate(widths)), widths
+    return {"number_pixels": numbers, "mark_widths": widths, "badge_fill": fills,
+            "visually_selected_workspace": badges[0]}
 
 
 def verify(output, env, root, *, theme):
     state = root / "state"
     evidence = [output.with_name(f"{output.stem}-selected-{row + 1}.png") for row in range(4)]
-    evidence.append(output.with_suffix(".workspace-identity.json"))
-    if any(path.exists() for path in evidence):
+    report = output.with_suffix(".workspace-identity.json")
+    if any(path.exists() for path in [*evidence, report]):
         raise FileExistsError("workspace evidence already exists; choose a new output name")
+    ui = NativeUI(output, env, root)
 
     def nav():
         return json.loads(next(line.partition("=")[2] for line in state.read_text().splitlines()
                                if line.startswith("navigation=")))
 
     def native(*args):
-        subprocess.run(["xdotool", *args], env=env, cwd=root, check=True, timeout=10)
-        time.sleep(.35)
+        ui.native(*args)
+        time.sleep(.4)
 
-    for slot in [1, 2, 3]:
-        x = dict(nav()["tab_targets"])[slot] + 276
-        native("mousemove", str(round(x)), "34", "click", "1")
+    for slot in (1, 2, 3):
+        native("mousemove", tab_centers(nav())[slot], 20, "click", 1)
         assert nav()["focused_slot"] == slot
         for _ in range(slot):
             native("key", "super+shift+j")
         assert nav()["active_row"] == slot
-    assert all(len(row["panels"]) == 1 for row in nav()["rows"])
-    for _ in range(5):
-        native("mousemove", "146", "10", "click", "1")
-    native("mousemove", "132", "35", "click", "1")
+    assert [r["row"] for r in nav()["rows"] if r["panels"]] == [0, 1, 2, 3]
+    if not nav()["sidebar_visible"]:
+        native("key", "super+b")
+    current = nav()
+    assert current["sidebar_visible"]
+    sections = round(current["viewport"][0] - current["canvas_width"] - 58)
+    native("mousemove", sections, 20, "click", "--repeat", 5, 5)
+    native("mousemove", 650, 500)
     assert "sidebar=Settings" in state.read_text()
-    native("mousemove", "100", "180", "click", "1")
+    # The first Current window toggle is Workspace minimap. Check the
+    # actual state transition, independently of the color scheme.
+    assert not nav()["minimap_visible"]
+    native("mousemove", 100, 128, "click", 1)
+    native("mousemove", 650, 500)
     assert nav()["minimap_visible"]
-    for _ in range(5):
-        native("mousemove", "116", "10", "click", "1")
-    native("mousemove", "132", "35", "click", "1")
+    native("mousemove", sections, 20, "click", "--repeat", 5, 4)
+    native("mousemove", 650, 500)
     assert "sidebar=Sessions" in state.read_text()
     results = []
-    for row in [0, 1, 2, 3]:
-        native("mousemove", "1302", str(round(23 + row * 22.25)), "click", "1")
-        native("mousemove", "270", "400")
+    for row in range(4):
+        other = (row + 1) % 4
+        native("mousemove", tab_centers(nav())[other] - 16, 20, "click", 1)
+        assert nav()["active_row"] == other and nav()["keyboard_panel"] == other
+        native("mousemove", *badge_center(nav()["viewport"][0], row), "click", 1)
+        ui.native("mousemove", 650, 500)
+        image = ui.capture(f"selected-{row + 1}")
         current = nav()
         assert current["active_row"] == row and current["keyboard_panel"] == row, current
-        frame = output.with_name(f"{output.stem}-selected-{row + 1}.png")
-        subprocess.run(["import", "-window", "root", "png:" + str(frame)],
-                       env=env, cwd=root, check=True, timeout=15)
-        with Image.open(frame) as image:
-            metrics = measure(image.convert("RGB"), dict(current["tab_targets"]), theme)
+        metrics = measure(image, tab_centers(current))
         assert metrics["visually_selected_workspace"] == row, metrics
-        metrics.update(requested_workspace=row, native_active_row=current["active_row"],
-                       keyboard_panel=current["keyboard_panel"], screenshot=frame.name)
+        metrics.update(requested_workspace=row, keyboard_panel=current["keyboard_panel"],
+                       screenshot=evidence[row].name, number_clicked=other)
         results.append(metrics)
-    report = {"passed": True, "theme": theme, "frames": results,
-              "recognized_identities": sum(len(frame["identified_workspaces"]) for frame in results),
-              "correct_native_and_visual_selections": len(results)}
-    output.with_suffix(".workspace-identity.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Workspace identity PASS: {report['recognized_identities']}/16 rendered identities, "
-          f"{len(results)}/4 native/visual selections, minimum RGB separation "
-          f"{min(frame['minimum_pairwise_rgb_distance'] for frame in results):.2f}", flush=True)
+    report.write_text(json.dumps({"passed": True, "theme": theme, "frames": results}, indent=2) + "\n")
+    print("Workspace identity PASS: four group numbers, minimap buttons, underlines and keyboard targets", flush=True)
