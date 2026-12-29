@@ -133,8 +133,10 @@ pub(super) struct TabOutline {
 }
 
 impl TabOutline {
-    pub(super) fn new(panel: gpui::Entity<super::Panel>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+    pub(super) fn new(panel: gpui::Entity<super::Panel>, _: &mut Context<Self>) -> Self {
+        // render() reads the panel, which already invalidates this retained
+        // view on changes. Notifying it again schedules a second workspace
+        // frame after the sidebar and camera have finished their layout.
         Self {
             panel: panel.downgrade(),
             tick: None,
@@ -284,7 +286,12 @@ impl Render for TabOutline {
             mode,
         );
         let outline = cx.entity().downgrade();
-        div().size_full().child(
+        let mark = div()
+            .size_full()
+            .when(mode == Some(TabMode::Working), |el| {
+                el.debug_selector(|| "tab-ink-working".into())
+            });
+        mark.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {

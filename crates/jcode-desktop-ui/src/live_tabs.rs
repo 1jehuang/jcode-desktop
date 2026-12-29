@@ -831,10 +831,8 @@ mod tests {
             vcx.run_until_parked();
             for selected in [4, 8, 0, 7, 3, 2, 6, 5, 1] {
                 workspace.update(vcx, |w, cx| {
-                    // Settle both animations before measuring the targets. The
-                    // test clock advances independently of the camera's Instant.
-                    w.camera_x[w.active_row] = w.camera_target[w.active_row];
-                    w.camera_started[w.active_row] = None;
+                    // The panel camera moves independently of the marks.
+                    assert!(!w.sidebar_hover_open);
                     w.live_tabs.settle();
                     cx.notify();
                 });
@@ -884,9 +882,10 @@ mod tests {
                     gpui::Modifiers::default(),
                 );
                 vcx.run_until_parked();
-                // Leave the tab row so the next pass measures resting geometry.
+                // Leave the tab row without opening the hover sidebar, which
+                // would slide the canvas between measurement and mouse-down.
                 vcx.simulate_mouse_move(
-                    gpui::point(px(5.0), px(600.0)),
+                    gpui::point(px(width / 2.), px(600.0)),
                     None,
                     gpui::Modifiers::default(),
                 );
@@ -1044,6 +1043,11 @@ mod tests {
                     .is_some_and(|r| r.working())
             });
             assert_eq!(working, active, "status {status}");
+            assert_eq!(
+                vcx.debug_bounds("tab-ink-working").is_some(),
+                active,
+                "painted activity for {status}"
+            );
             assert!(vcx.debug_bounds("panel-session-title").is_none());
             // Active sessions also show an inline transcript status.
             assert_eq!(
