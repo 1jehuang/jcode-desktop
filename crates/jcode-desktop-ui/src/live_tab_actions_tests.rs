@@ -13,17 +13,26 @@ fn title_actions_fit_and_rename_does_not_select_or_close(cx: &mut gpui::TestAppC
         vcx.simulate_window_resize(handle, gpui::size(px(width), px(600.)));
         vcx.run_until_parked();
         let tab = vcx.debug_bounds("live-session-tab-0").unwrap();
+        assert!(vcx.debug_bounds("rename-session-button").is_none());
+        vcx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+        vcx.run_until_parked();
         let title = vcx.debug_bounds("live-session-tab-0-title").unwrap();
         let rename = vcx.debug_bounds("rename-session-button").unwrap();
         let close = vcx.debug_bounds("close-session-button-0").unwrap();
-        // Actions float over the title's faded end instead of reserving
-        // width, so the title reaches the tab's right padding.
-        assert!(title.right() >= rename.left());
-        assert!(title.right() <= tab.right());
+        let popup = vcx.debug_bounds("tab-actions").unwrap();
+        let track = vcx.debug_bounds("live-session-tabs").unwrap();
+        assert_eq!(vcx.debug_bounds("live-session-tab-0").unwrap(), tab);
+        assert!(
+            popup.top() >= tab.bottom()
+                && popup.left() >= track.left()
+                && popup.right() <= track.right()
+        );
+        assert!(title.right() <= rename.left());
         assert!(rename.right() <= close.left());
-        assert!(close.right() <= tab.right());
-        vcx.update(|window, cx| window.simulate_mouse_move(tab.center(), cx));
+        assert!(close.right() <= popup.right());
+        vcx.simulate_mouse_move(rename.center(), None, gpui::Modifiers::default());
         vcx.run_until_parked();
+        assert_eq!(vcx.debug_bounds("rename-session-button").unwrap(), rename);
         vcx.simulate_click(rename.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
         workspace.read_with(vcx, |w, _| {
@@ -32,6 +41,11 @@ fn title_actions_fit_and_rename_does_not_select_or_close(cx: &mut gpui::TestAppC
             assert!(w.slots.iter().all(|slot| !slot.closing));
             assert!(w.rename_editor.is_some());
         });
+        vcx.simulate_mouse_move(
+            gpui::point(px(40.), px(300.)),
+            None,
+            gpui::Modifiers::default(),
+        );
         vcx.update(|_, cx| workspace.update(cx, |w, cx| w.close_rename_editor(cx)));
         vcx.run_until_parked();
     }
@@ -46,6 +60,10 @@ fn hovered_inactive_tab_close_targets_that_tab_only(cx: &mut gpui::TestAppContex
         w
     });
     vcx.run_until_parked();
+    let tab = vcx.debug_bounds("live-session-tab-1").unwrap();
+    vcx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("rename-session-button").is_none());
     let close = vcx.debug_bounds("close-session-button-1").unwrap();
     vcx.update(|window, cx| window.simulate_mouse_move(close.center(), cx));
     vcx.run_until_parked();

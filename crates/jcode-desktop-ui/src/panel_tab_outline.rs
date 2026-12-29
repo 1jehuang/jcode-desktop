@@ -1,33 +1,20 @@
-//! Live tab activity fill.
-//!
-//! The session emoji never moves. State is painted as a translucent wash over
-//! the tab instead:
-//!
-//! - Working: a yellow fill grows left to right with completed todos, and a
-//!   soft highlight sweeps across the tab so an unchanged count still reads
-//!   as alive.
-//! - Done: a green wash breathes gently until the session is viewed or a new
-//!   turn starts.
-//! - Error: a quiet red wash.
-//! - Paused plan: a dim fill showing how far an interrupted plan got.
-//!
-//! Like the orb spinner, a painted fill arms at most one pending tick, so
-//! clipped tabs stop animating on their own.
+//! Retained Mobile-style activity marks. The clock belongs to this tiny view,
+//! not to the workspace: an idle or clipped tab schedules no redraws.
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, ContentMask, Context, Pixels, Render, Rgba, Task, Window, canvas, div,
-    linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    Bounds, ContentMask, Context, Pixels, Render, Rgba, Task, Window, canvas, div, point,
+    prelude::*, px, size,
 };
 
 use crate::theme::Theme;
 
 use super::MinimapSessionState;
 
-/// 60 Hz on the shared animation grid, so every animated tab wakes in the
+/// 30 Hz on the shared animation grid, so every animated tab wakes in the
 /// same frame instead of each re-rendering the header on its own.
-const TICK: Duration = Duration::from_nanos(16_666_667);
-/// Seconds for the working highlight to cross the tab once.
+const TICK: Duration = Duration::from_nanos(33_333_333);
+/// Seconds for a downward pulse of ink.
 const SWEEP_SECONDS: f32 = 1.8;
 /// Seconds for one breath of the done glow.
 const BREATH_SECONDS: f32 = 2.6;
@@ -54,7 +41,6 @@ pub(crate) enum TabMode {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TabRing {
-    pub(crate) color: Rgba,
     /// Completed fraction of the latest todo list, if there is one.
     pub(crate) progress: Option<f32>,
     pub(crate) mode: TabMode,
@@ -65,23 +51,17 @@ impl TabRing {
         state: MinimapSessionState,
         todos: Option<(usize, usize)>,
     ) -> Option<Self> {
-        let theme = Theme::global();
         let progress = todos
             .filter(|(_, total)| *total > 0)
             .map(|(done, total)| (done as f32 / total as f32).clamp(0.0, 1.0));
-        let (color, mode) = match state {
-            MinimapSessionState::Working | MinimapSessionState::Streaming => {
-                (theme.WARN, TabMode::Working)
-            }
-            MinimapSessionState::Complete => (theme.OK, TabMode::Done),
-            MinimapSessionState::Error => (theme.ERROR, TabMode::Error),
-            MinimapSessionState::Idle if progress.is_some_and(|p| p < 1.0) => {
-                (theme.TEXT_DIM, TabMode::Paused)
-            }
+        let mode = match state {
+            MinimapSessionState::Working | MinimapSessionState::Streaming => TabMode::Working,
+            MinimapSessionState::Complete => TabMode::Done,
+            MinimapSessionState::Error => TabMode::Error,
+            MinimapSessionState::Idle if progress.is_some_and(|p| p < 1.0) => TabMode::Paused,
             MinimapSessionState::Idle => return None,
         };
         Some(Self {
-            color,
             progress: match mode {
                 TabMode::Working | TabMode::Paused => progress,
                 TabMode::Done | TabMode::Error => None,
@@ -98,16 +78,55 @@ impl TabRing {
         matches!(self.mode, TabMode::Working | TabMode::Done)
     }
 
-    /// Faint background tint so state reads even on tabs too narrow to show
-    /// much of the fill.
-    pub(crate) fn tint(&self) -> Rgba {
-        self.color.opacity(0.04)
+    pub(crate) fn description(self) -> &'static str {
+        match self.mode {
+            TabMode::Working => "working",
+            TabMode::Done => "finished",
+            TabMode::Error => "error",
+            TabMode::Paused => "paused",
+        }
+    }
+}
+
+/// Keep the Mobile palette even on deliberately monochrome themes. A plan
+/// takes precedence over transcript length, including after it finishes.
+fn ink(
+    light: bool,
+    neutral: Rgba,
+    messages: bool,
+    tools: bool,
+    progress: Option<f32>,
+    mode: Option<TabMode>,
+) -> Rgba {
+    let [blue, red, amber, green] = if light {
+        [0x12628b, 0xb42332, 0x805518, 0x306844]
+    } else {
+        [0x80caff, 0xf28b8b, 0xe3b96f, 0x8ccf9e]
+    }
+    .map(gpui::rgb);
+    if mode == Some(TabMode::Error) {
+        return red;
+    }
+    if let Some(fraction) = progress {
+        if fraction <= 0.5 {
+            return red.blend(amber.opacity(2. * fraction));
+        }
+        return amber.blend(green.opacity(2. * fraction - 1.));
+    }
+    if tools {
+        red
+    } else if messages {
+        blue
+    } else {
+        neutral
     }
 }
 
 pub(super) struct TabOutline {
     panel: gpui::WeakEntity<super::Panel>,
     tick: Option<Task<()>>,
+    /// Even a long message-only transcript is inspected just once per edit.
+    tool_cache: (u64, bool),
     /// Displayed fill, eased toward the todo progress target.
     shown_progress: Option<f32>,
     eased_at: Option<Instant>,
@@ -119,6 +138,7 @@ impl TabOutline {
         Self {
             panel: panel.downgrade(),
             tick: None,
+            tool_cache: (0, false),
             shown_progress: None,
             eased_at: None,
         }
@@ -179,164 +199,50 @@ fn clipped(window: &mut Window, clip: Bounds<Pixels>, f: impl FnOnce(&mut Window
     window.with_content_mask(Some(ContentMask { bounds: clip }), f);
 }
 
-/// Clamp a horizontal linear alpha ramp `[x0, x1]` to the tab's `[left, left + width]`
-/// and return `(clip_left, clip_width, u0, u1, a0, a1)` in normalized `[0, 1]`
-/// gradient coordinates along `bounds`.
-fn clamped_ramp(
-    left: f32,
-    width: f32,
-    x0: f32,
-    x1: f32,
-    a0: f32,
-    a1: f32,
-) -> Option<(f32, f32, f32, f32, f32, f32)> {
-    if width <= 0.0 || x1 <= x0 {
-        return None;
-    }
-    let right = left + width;
-    let cx0 = x0.max(left);
-    let cx1 = x1.min(right);
-    if cx1 <= cx0 {
-        return None;
-    }
-    let span = x1 - x0;
-    let t0 = (cx0 - x0) / span;
-    let t1 = (cx1 - x0) / span;
-    let ca0 = a0 + (a1 - a0) * t0;
-    let ca1 = a0 + (a1 - a0) * t1;
-    let u0 = ((cx0 - left) / width).clamp(0.0, 1.0);
-    let u1 = ((cx1 - left) / width).clamp(0.0, 1.0);
-    Some((cx0, cx1 - cx0, u0, u1, ca0, ca1))
-}
-
-/// A soft vertical band centred at `center`, fading to nothing on both sides,
-/// painted as a rounded pill quad clipped horizontally so it never bleeds past
-/// the tab's rounded corners.
-fn band(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    radius: f32,
-    center: f32,
-    width: f32,
-    peak: Rgba,
-) {
-    let left = f32::from(bounds.origin.x);
-    let total_width = f32::from(bounds.size.width);
-    let half = width / 2.0;
-    for (x0, x1, a0, a1) in [
-        (center - half, center, 0.0, peak.a),
-        (center, center + half, peak.a, 0.0),
-    ] {
-        let Some((clip_left, clip_width, u0, u1, ca0, ca1)) =
-            clamped_ramp(left, total_width, x0, x1, a0, a1)
-        else {
-            continue;
-        };
-        let slice = Bounds::new(
-            point(px(clip_left), bounds.origin.y),
-            size(px(clip_width), bounds.size.height),
-        );
-        clipped(window, slice, |window| {
-            window.paint_quad(
-                gpui::fill(
-                    bounds,
-                    linear_gradient(
-                        90.,
-                        linear_color_stop(Rgba { a: ca0, ..peak }, u0),
-                        linear_color_stop(Rgba { a: ca1, ..peak }, u1),
-                    ),
-                )
-                .corner_radii(px(radius)),
-            );
-        });
-    }
-}
-
+/// Paint the entire rounded stroke, then clip a second pass at the task
+/// boundary. The moving pressure never moves the tips or the progress line.
 fn paint(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    ring: TabRing,
-    progress: Option<f32>,
-    now: f32,
-    reduce_motion: bool,
+    color: Rgba,
+    progress: f32,
+    mode: Option<TabMode>,
+    phase: f32,
 ) {
-    // Match the tab's pill shape, including narrow tabs in crowded headers.
-    let radius = f32::from(bounds.size.height).min(f32::from(bounds.size.width)) / 2.0;
-    let rounded = |color: Rgba| gpui::fill(bounds, color).corner_radii(px(radius));
-    let outline = |color: Rgba| {
-        gpui::quad(
-            bounds,
-            px(radius),
-            gpui::transparent_black(),
-            px(1.),
-            color,
-            gpui::BorderStyle::Solid,
-        )
-    };
-    let left = f32::from(bounds.origin.x);
     let width = f32::from(bounds.size.width);
-    match ring.mode {
-        TabMode::Working => {
-            if let Some(progress) = progress.filter(|p| *p > 0.0) {
-                let filled = width * progress;
-                let fill = Bounds::new(bounds.origin, size(px(filled), bounds.size.height));
-                clipped(window, fill, |window| {
-                    window.paint_quad(rounded(ring.color.opacity(0.20)));
-                });
-                // Brighter leading edge so the fill reads as a bar, not a tint.
-                if progress < 1.0 {
-                    band(
-                        window,
-                        bounds,
-                        radius,
-                        left + filled - 3.0,
-                        6.0,
-                        ring.color.opacity(0.28),
-                    );
-                }
-            }
-            if !reduce_motion {
-                // The highlight enters from the left edge and leaves past the
-                // right, then rests briefly before crossing again.
-                let band_width = (width * 0.45).clamp(24.0, 120.0);
-                let t = (now / SWEEP_SECONDS).fract();
-                let travel = width + band_width * 2.0;
-                let center = left - band_width + travel * (t * 1.25).min(1.0);
-                band(
-                    window,
-                    bounds,
-                    radius,
-                    center,
-                    band_width,
-                    ring.color.opacity(0.22),
-                );
-            }
-            window.paint_quad(outline(ring.color.opacity(0.55)));
-        }
-        TabMode::Done => {
-            let breath = if reduce_motion {
-                0.5
-            } else {
-                0.5 - 0.5 * (now / BREATH_SECONDS * std::f32::consts::TAU).cos()
-            };
-            window.paint_quad(rounded(ring.color.opacity(0.10 + 0.12 * breath)));
-            window.paint_quad(outline(ring.color.opacity(0.45 + 0.45 * breath)));
-        }
-        TabMode::Error => {
-            window.paint_quad(rounded(ring.color.opacity(0.12)));
-            window.paint_quad(outline(ring.color.opacity(0.70)));
-        }
-        TabMode::Paused => {
-            if let Some(progress) = progress.filter(|p| *p > 0.0) {
-                let fill = Bounds::new(
-                    bounds.origin,
-                    size(px(width * progress), bounds.size.height),
-                );
-                clipped(window, fill, |window| {
-                    window.paint_quad(rounded(ring.color.opacity(0.12)));
-                });
-            }
-            window.paint_quad(outline(ring.color.opacity(0.40)));
+    let height = f32::from(bounds.size.height);
+    let radius = px(width.min(height) / 2.);
+    let track = match mode {
+        Some(TabMode::Done) => 0.69 + 0.18 * (phase * std::f32::consts::TAU / BREATH_SECONDS).cos(),
+        Some(TabMode::Error) => 1.,
+        _ => 0.44,
+    };
+    window.paint_quad(gpui::fill(bounds, color.opacity(track)).corner_radii(radius));
+    if progress > 0. {
+        let fill = Bounds::new(
+            bounds.origin,
+            size(bounds.size.width, px(height * progress)),
+        );
+        clipped(window, fill, |window| {
+            window.paint_quad(gpui::fill(bounds, color).corner_radii(radius));
+        });
+    }
+    if mode == Some(TabMode::Working) {
+        // Like Mobile's inkflow, broaden the stroke locally as the press
+        // travels from top to bottom. Keep both ends and the hit box fixed.
+        let t = (phase / SWEEP_SECONDS).fract();
+        let crest = 0.5 + 1.6 * ((t + 0.5).fract() - 0.5);
+        let pressure = (4. * crest * (1. - crest)).max(0.);
+        if pressure > 0. {
+            let diameter = width * (1. + 0.46 * pressure);
+            let y = (crest * height).clamp(diameter / 2., height - diameter / 2.);
+            let press = Bounds::centered_at(
+                point(bounds.center().x, bounds.top() + px(y)),
+                size(px(diameter), px(diameter)),
+            );
+            window.paint_quad(
+                gpui::fill(press, color.opacity(pressure)).corner_radii(px(diameter / 2.)),
+            );
         }
     }
 }
@@ -344,39 +250,73 @@ fn paint(
 impl Render for TabOutline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _render_scope = crate::render_stats::scope("TabOutline");
-        let ring = self
-            .panel
-            .upgrade()
-            .and_then(|panel| panel.read(cx).tab_ring());
+        let Some(panel) = self.panel.upgrade() else {
+            return div();
+        };
+        let panel = panel.read(cx);
+        let revision = panel.items.revision();
+        if self.tool_cache.0 != revision {
+            self.tool_cache = (
+                revision,
+                panel.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        super::Item::Tool { .. } | super::Item::BackgroundTask { .. }
+                    )
+                }),
+            );
+        }
+        let ring = panel.tab_ring();
+        let mode = ring.map(|r| r.mode);
+        let progress = panel
+            .latest_todo_progress()
+            .filter(|&(_, total)| total > 0)
+            .map(|(done, total)| (done as f32 / total as f32).clamp(0., 1.));
+        let theme = Theme::global();
+        let light = gpui::Hsla::from(theme.BG).l > 0.5;
+        let messages = !panel.items.is_empty() || !panel.streaming_text.is_empty();
+        let color = ink(
+            light,
+            theme.TEXT_DIM,
+            messages,
+            self.tool_cache.1,
+            progress,
+            mode,
+        );
         let outline = cx.entity().downgrade();
-        div().size_full().when_some(ring, |el, ring| {
-            el.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        if !bounds.intersects(&window.content_mask().bounds) {
-                            return;
-                        }
-                        let reduce_motion =
-                            cx.reduce_motion() || crate::config::get().appearance.reduce_motion;
-                        let Some(progress) = outline
-                            .update(cx, |outline, cx| {
-                                let easing = outline.ease_progress(ring.progress, reduce_motion);
-                                outline.arm((ring.animated() && !reduce_motion) || easing, cx);
-                                outline.shown_progress
-                            })
-                            .ok()
-                        else {
-                            return;
-                        };
-                        window.paint_layer(bounds, |window| {
-                            paint(window, bounds, ring, progress, clock(), reduce_motion);
-                        });
-                    },
-                )
-                .size_full(),
+        div().size_full().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    if bounds.is_empty() || !bounds.intersects(&window.content_mask().bounds) {
+                        return;
+                    }
+                    let still = cx.reduce_motion()
+                        || crate::config::get().appearance.reduce_motion
+                        || !window.is_window_active();
+                    let Some(shown) = outline
+                        .update(cx, |outline, cx| {
+                            let easing = outline.ease_progress(progress, still);
+                            outline
+                                .arm((ring.is_some_and(|r| r.animated()) && !still) || easing, cx);
+                            outline.shown_progress.unwrap_or(0.)
+                        })
+                        .ok()
+                    else {
+                        return;
+                    };
+                    paint(
+                        window,
+                        bounds,
+                        color,
+                        shown,
+                        mode,
+                        if still { 0. } else { clock() },
+                    );
+                },
             )
-        })
+            .size_full(),
+        )
     }
 }
 
@@ -410,6 +350,7 @@ mod tests {
         let mut outline = TabOutline {
             panel: gpui::WeakEntity::new_invalid(),
             tick: None,
+            tool_cache: (0, false),
             shown_progress: None,
             eased_at: None,
         };
@@ -423,19 +364,25 @@ mod tests {
     }
 
     #[test]
-    fn clamped_ramp_clips_band_to_tab_bounds() {
-        // Completely outside to the left or right produces no slice.
-        assert!(clamped_ramp(10.0, 100.0, -20.0, 10.0, 0.0, 0.2).is_none());
-        assert!(clamped_ramp(10.0, 100.0, 110.0, 140.0, 0.2, 0.0).is_none());
-
-        // Partially overlapping left edge interpolates starting alpha and starts at u=0.
-        let (clip_left, clip_width, u0, u1, ca0, ca1) =
-            clamped_ramp(10.0, 100.0, 0.0, 20.0, 0.0, 0.2).unwrap();
-        assert!((clip_left - 10.0).abs() < 1e-5);
-        assert!((clip_width - 10.0).abs() < 1e-5);
-        assert!((u0 - 0.0).abs() < 1e-5);
-        assert!((u1 - 0.1).abs() < 1e-5);
-        assert!((ca0 - 0.1).abs() < 1e-5);
-        assert!((ca1 - 0.2).abs() < 1e-5);
+    fn mobile_ink_distinguishes_conversation_tools_and_completed_plans() {
+        for (light, colors) in [
+            (false, [0x80caff, 0xf28b8b, 0xe3b96f, 0x8ccf9e]),
+            (true, [0x12628b, 0xb42332, 0x805518, 0x306844]),
+        ] {
+            let [blue, red, amber, green] = colors.map(gpui::rgb);
+            let neutral = gpui::rgb(0x888888);
+            let color =
+                |messages, tools, progress| ink(light, neutral, messages, tools, progress, None);
+            assert_eq!(color(false, false, None), neutral);
+            assert_eq!(color(true, false, None), blue);
+            assert_eq!(color(true, true, None), red);
+            assert_eq!(color(true, false, Some(0.)), red);
+            assert_eq!(color(true, true, Some(0.5)), amber);
+            assert_eq!(color(true, true, Some(1.)), green);
+            assert_eq!(
+                ink(light, neutral, true, true, Some(1.), Some(TabMode::Error)),
+                red
+            );
+        }
     }
 }

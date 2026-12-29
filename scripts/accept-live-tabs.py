@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Accept clustered folder tabs via native keys/clicks on private Xvfb/Openbox.
+"""Accept Mobile-style ink tabs via native keys/clicks on private Xvfb/Openbox.
 
 Uses the current binary and offline six-panel fixture, never builds or touches
 the user's display. Saves navigation JSON, nonblank screenshots, and logs in a
@@ -22,7 +22,7 @@ from screenshot import isolated_env
 
 
 WIDTH, HEIGHT = 1440, 1000
-CANVAS_LEFT, CANVAS_WIDTH, TAB_Y = 276, 1152, 34
+CANVAS_LEFT, CANVAS_WIDTH, TAB_Y = 0, WIDTH, 20
 SLOTS = set(range(6))
 
 
@@ -53,7 +53,7 @@ def tab_targets(navigation):
 def offscreen_slots(navigation):
     """Fixed fixture geometry from Workspace::width_for_fraction/render_strip.
 
-    Folder canvas is 1152px with zero panel gap and 0.58px struts. Use only
+    The fixture explicitly hides its sidebar and uses the entire canvas. Use only
     settled geometry, and classify fully clipped bodies, not just narrow edges.
     """
     row = next(row for row in navigation["rows"]
@@ -69,37 +69,39 @@ def offscreen_slots(navigation):
 
 
 def measure_grouped_tabs(image, navigation):
-    """Measure actual tab-group silhouettes, not just internal layout state."""
-    background = image.getpixel((CANVAS_LEFT, 27))
-    occupied = [x for x in range(CANVAS_LEFT, 1428)
-                if image.getpixel((x, 27)) != background]
-    groups = []
-    for x in occupied:
-        if not groups or x - groups[-1][1] > 4:
-            groups.append([x, x])
-        else:
-            groups[-1][1] = x
-    groups = [group for group in groups if group[1] - group[0] >= 10]
-    rows = [row for row in navigation["rows"] if row["panels"]]
-    assert len(groups) == len(rows) == 3, ("three separated workspace groups", groups)
+    """Verify actual stroke widths, workspace spacing and a single focus line."""
     targets = tab_targets(navigation)
-    for group, row in zip(groups, rows):
-        assert all(group[0] <= targets[p["slot"]] <= group[1]
-                   for p in row["panels"]), ("workspace groups must be in numerical order", groups, rows)
-    gaps = [right[0] - left[1] - 1 for left, right in zip(groups, groups[1:])]
-    assert min(gaps) >= 12, ("workspace groups need visible breathing room", gaps)
-    widths = [right - left + 1 for left, right in groups]
+    rows = [row for row in navigation["rows"] if row["panels"]]
+    order = [p["slot"] for row in rows for p in row["panels"]]
+    assert len(rows) == 3 and order == sorted(targets, key=targets.get), "workspace numerical order"
+    background = image.getpixel((round(min(targets.values())) - 40, TAB_Y))
+
+    def ink(x, y):
+        return math.dist(image.getpixel((x, y)), background) > 15
+
     active = navigation["active_row"]
-    assert all(widths[active] > width * 1.5 for row, width in enumerate(widths)
-               if row != active), ("current workspace must dominate compact neighbors", widths, active)
-    # The focused tab is lifted to y=16. Its outline must not acquire a second
-    # solid accent strip underneath the one-pixel stroke.
-    x = round(targets[navigation["focused_slot"]])
-    ink = image.getpixel((x, 16))
-    assert ink != image.getpixel((x, 15)), "focused tab outline must be visible"
-    assert all(image.getpixel((x, y)) != ink for y in range(17, 20)), "heavy tab top stripe returned"
+    groups, widths, selected = [], [], []
+    for row in rows:
+        opened = row["row"] == active
+        centers = [round(targets[p["slot"]]) for p in row["panels"]]
+        pitch = 28 if opened else 14
+        assert all(abs(r - l - pitch) <= 1 for l, r in zip(centers, centers[1:])), "wrong workspace pitch"
+        for panel, x in zip(row["panels"], centers):
+            width = sum(ink(i, TAB_Y) for i in range(x - 5, x + 6))
+            assert abs(width - (6 if opened else 3)) <= 1, ("wrong ink width", x, width)
+            assert all(ink(x, y) for y in range(11, 29)), "mark is not a continuous stroke"
+            widths.append(width)
+            if all(ink(x, y) for y in (34, 35)):
+                selected.append(panel["slot"])
+        groups.append([centers[0], centers[-1]])
+    gaps = [right[0] - left[1] for left, right in zip(groups, groups[1:])]
+    assert min(gaps) >= 44, ("workspace groups must be separated", gaps)
+    assert selected == [navigation["focused_slot"]], ("ambiguous focus underline", selected)
+    x = round(targets[selected[0]])
+    lengths = [sum(ink(i, y) for i in range(x - 9, x + 10)) for y in (33, 34, 35, 36)]
+    assert lengths[0] == lengths[-1] == 0 and all(12 <= n <= 15 for n in lengths[1:3]), lengths
     return {"groups": groups, "gaps": gaps, "widths": widths, "active_row": active,
-            "focused_outline_px": 1}
+            "focused_underline_px": 2}
 
 
 def main():
@@ -132,7 +134,7 @@ def main():
     })
     (root / "desktop.toml").write_text(
         f'[appearance]\nlayout_mode = "folder_tabs"\ntheme = "{args.theme}"\n'
-        '[workspace]\ncoaching_hints = false\n'
+        '[workspace]\nsidebar = false\ncoaching_hints = false\n'
     )
     wm_config = root / "openbox.xml"
     wm_config.write_text(
@@ -198,19 +200,11 @@ def main():
             if checkpoints:
                 previous = checkpoints[-1]["screen_tab_targets"]
                 motion = max(abs(points[i] - previous[i]) for i in range(6))
-                # These are exposed-label centers, not tab origins. Jumping
-                # over a tab changes its exposed side as well as its origin:
-                # at most 12px of geometry plus the 12px overlapping lip.
-                assert motion <= 24.1, f"tabs followed the panel camera: {motion}px"
+                assert motion < 0.1, f"marks followed the panel camera: {motion}px"
             joined_pair = None
             if label == "middle-right":
                 separation = points[3] - points[2]
-                assert 0 < separation < 220, f"middle tabs are not a joined pair: {points}"
-                # Every folder stays in the same centered group, including
-                # panels outside the viewport. Selection only nudges its tabs.
-                for neighbor, anchor in ((1, 2), (4, 3)):
-                    distance = abs(points[neighbor] - points[anchor])
-                    assert 100 < distance < 220, (neighbor, anchor, points)
+                assert all(abs(points[i + 1] - points[i] - 28) < 0.1 for i in range(5)), points
                 joined_pair = {"slots": [2, 3], "targets": [points[2], points[3]],
                                "separation_px": separation}
             assert len(panels(nav)) == 6 and not any(p["closing"] for p in panels(nav)), nav
@@ -220,7 +214,7 @@ def main():
             # Validate both the tabs and transcript independently. A painted sidebar
             # must not let a blank/missing panel canvas pass acceptance.
             metrics = {}
-            for name, box in (("tabs", (CANVAS_LEFT, 15, 1428, 52)),
+            for name, box in (("tabs", (round(points[0]) - 32, 6, round(points[5]) + 20, 38)),
                               ("body", (CANVAS_LEFT, 70, 1428, 900))):
                 crop = image.crop(box)
                 stats = ImageStat.Stat(crop)
@@ -324,7 +318,7 @@ def main():
             print(f"workspace groups: focus={slot}, measured {metrics}", flush=True)
         summary["workspace_groups"] = grouped
         summary["passed"] = True
-        print(f"PASS: six tabs clickable, thin outlines and separated workspace groups. Evidence: {root}")
+        print(f"PASS: six tabs clickable, moving ink underline and separated workspace groups. Evidence: {root}")
     except Exception as error:
         summary["error"] = str(error)
         summary["last_navigation"] = navigation_state(state_path)

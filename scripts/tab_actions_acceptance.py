@@ -7,62 +7,67 @@ from model_picker_acceptance import phrase_bounds
 
 
 def hover_actions(ui):
-    state = (ui.root / "state").read_text()
-    navigation = json.loads(next(line.removeprefix("navigation=") for line in state.splitlines()
-                                 if line.startswith("navigation=")))
-    image = ui.capture("tab-actions-initial")
-    # The single-tab fixture's native layout target, not a debug selector.
-    left = image.width - 12 - navigation["canvas_width"]
-    center = left + navigation["tab_targets"][0][1]
-    rename = (round(center + 53), 16, round(center + 73), 36)
-    close = (round(center + 77), 16, round(center + 97), 36)
+    def target():
+        state = (ui.root / "state").read_text()
+        nav = json.loads(next(line.removeprefix("navigation=") for line in state.splitlines()
+                              if line.startswith("navigation=")))
+        return round(nav["viewport"][0] - nav["canvas_width"] + nav["tab_targets"][0][1])
+
+    # The single live mark has a separate 32px-high title/action popover.
+    center = target()
+    rename = (center - 23, 44, center - 3, 64)
+    close = (center + 1, 44, center + 21, 64)
 
     def ink(image, bounds):
         x1, y1, x2, y2 = bounds
         return sum(max(pixel) > 110 for pixel in image.crop(
             (x1 + 3, y1 + 3, x2 - 3, y2 - 3)).getdata())
 
+    def reveal():
+        ui.native("mousemove", center, 20)
+        return ui.capture("tab-actions-hover")
+
     ui.native("mousemove", 400, 400)
     hidden = ui.capture("tab-actions-hidden")
     assert ink(hidden, rename) == 0 and ink(hidden, close) == 0, "Actions must be hidden at rest"
-    ui.native("mousemove", round(center), 26)
-    hovered = ui.capture("tab-actions-hover")
+    hovered = reveal()
     assert ink(hovered, rename) > 3, "Rename icon did not appear beside title"
     assert ink(hovered, close) > 3, "Close icon did not appear beside title"
-    # Hovering must not relayout/truncate the title differently.
-    title_crop = (round(center - 74), 17, round(center + 43), 35)
-    title_before = phrase_bounds(ui.words(hidden, title_crop, "title-before", psm=7), "Review markdown")
-    title_after = phrase_bounds(ui.words(hovered, title_crop, "title-after", psm=7), "Review markdown")
-    assert title_before == title_after, "Title shifted on hover"
+    assert center == target(), "Hover shifted the mark"
+    title = (center - 210, 43, center - 26, 66)
+    phrase_bounds(ui.words(hovered, title, "tab-title", psm=7), "Review markdown")
 
-    def tooltip(bounds, phrase, label):
-        ui.native("mousemove", round((bounds[0] + bounds[2]) / 2), 26)
+    def tooltip(x, y, phrase, label):
+        ui.native("mousemove", x, y)
         ui.wait_frame(label, lambda image: phrase_bounds(
-            ui.words(image, (500, 34, image.width, 58), label, psm=7), phrase))
+            ui.words(image, (max(0, x - 300), y + 9, min(image.width, x + 330), y + 50), label, psm=11), phrase))
 
-    tooltip(rename, "Rename session (F2)", "tab-rename-shortcut")
-    tooltip(close, "Close tab (Super+Q)", "tab-close-shortcut")
-    tooltip((image.width - 80, 0, image.width - 56, 36), "New session (Super+N)", "tab-new-shortcut")
+    tooltip(center - 13, 54, "Rename session (F2)", "tab-rename-shortcut")
+    tooltip(center + 11, 54, "Close tab (Super+Q)", "tab-close-shortcut")
+    tooltip(hidden.width - 54, 20, "New session (Super+N)", "tab-new-shortcut")
     ui.native("mousemove", 400, 400)
     hidden_again = ui.capture("tab-actions-hidden-again")
     assert ink(hidden_again, rename) == 0 and ink(hidden_again, close) == 0, "Actions stayed visible after leaving"
-    return rename, close
+    reveal()
+    return rename, close, center
 
 
 def verify(output, env, root):
     ui = NativeUI(output, env, root)
     report = {"passed": False}
     try:
-        rename, close = hover_actions(ui)
+        rename, close, center = hover_actions(ui)
         ui.click(rename)
         ui.wait_frame("tab-actions-rename-dialog", lambda image: phrase_bounds(
             ui.words(image, (450, 300, 1000, 700), "tab-actions-dialog", psm=11), "Rename session"))
         ui.native("key", "Escape")
+        ui.native("mousemove", center, 20)
+        ui.capture("tab-actions-reopened")
         ui.click(close)
         ui.wait_frame("tab-actions-closed", lambda image: phrase_bounds(
-            ui.words(image, (794, 17, 966, 35), "tab-actions-empty", psm=7), "Empty workspace"))
+            ui.words(image, (center + 10, 8, center + 158, 33), "tab-actions-empty", psm=7), "Empty workspace"))
         shutil.copyfile(ui.artifact("tab-actions-hover.png"), output)
-        report.update(passed=True, checks=["hidden-at-rest", "icons-beside-title", "no-title-shift",
+        report.update(passed=True, checks=["hidden-at-rest", "icons-beside-title", "stable-mark",
             "rename-shortcut", "close-shortcut", "new-shortcut", "hidden-on-leave",
             "rename-click-opens", "close-click-closes-tab-not-window"])
     except Exception as error:

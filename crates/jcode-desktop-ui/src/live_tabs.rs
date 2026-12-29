@@ -1,10 +1,12 @@
-//! Labeled live-session folder tabs, independent of the sidebar's navigation.
+//! Mobile-style session ink with Desktop workspace shortcuts and hover actions.
 use super::*;
 use crate::panel::folder_session_title;
 
-/// Canvas air beneath the rounded tabs keeps them detached from the sheets.
+#[path = "ink_tabs.rs"]
+mod ink;
+
+/// Keep the window controls aligned with the center of the marks.
 const TAB_FLOAT_GAP: f32 = 4.0;
-const TAB_GAP: f32 = 6.0;
 const TAB_HEIGHT: f32 = FOLDER_CONTENT_INSET - TAB_FLOAT_GAP;
 pub(super) const TAB_STATUS_WIDTH: f32 = 88.0;
 /// Compact windows swap the FPS readout for a sidebar menu button.
@@ -20,9 +22,6 @@ const TAB_CLOSE_WIDTH: f32 = if crate::window_caption::enabled() {
 } else {
     40.0
 };
-const TAB_GROUP_LABEL_WIDTH: f32 = 24.0;
-const TAB_GROUP_GAP: f32 = 28.0;
-
 /// Secondary minimap chrome must leave a usable navigation track. This is
 /// presentation-only: resizing wider restores the user's minimap preference.
 pub(super) fn minimap_fits_header(canvas_width: f32) -> bool {
@@ -47,439 +46,31 @@ pub(super) fn version_header_width(tab_budget: f32) -> f32 {
     }
 }
 
-fn group_label_width(available: f32, group_count: usize) -> f32 {
-    TAB_GROUP_LABEL_WIDTH.min(available.max(0.0) / (group_count.max(1) as f32 * 4.0))
-}
-
-/// Center one workspace's floating stack independently of the panel camera. Selection adds
-/// a 12px width accent and a 4px lift, while other on-screen tabs get half that lift/accent,
-/// so the panels do the large slide.
-#[derive(Clone, Copy, Debug)]
-struct TabLayout {
-    start: f32,
-    active_width: f32,
-    visible_width: f32,
-    inactive_width: f32,
-    step: f32,
-    right_step: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TabGeometry {
-    left: f32,
-    width: f32,
-    height: f32,
-}
-
-/// Stacked tabs must hide labels beneath them even in translucent themes.
-fn tab_surface(mut color: gpui::Rgba) -> gpui::Rgba {
-    color.a = 1.0;
-    color
-}
-
-/// A quiet chip uses only existing air to the right of every tab.
-fn coach_chip_left(available: f32, current: &[TabGeometry], target: &[TabGeometry]) -> Option<f32> {
-    let right = current
-        .iter()
-        .chain(target)
-        .map(|tab| tab.left + tab.width)
-        .fold(0.0_f32, f32::max);
-    let left = available - notifications::COACH_CHIP_WIDTH - 8.0;
-    (left >= right + 16.0).then_some(left)
-}
-
-impl TabLayout {
-    /// Keep each workspace together, with the active workspace taking priority.
-    /// `rows` is in workspace/session navigation order, including an empty
-    /// active workspace's placeholder. Geometry never changes that order.
-    #[cfg(test)]
-    fn grouped(available: f32, rows: &[usize], selected: usize) -> Vec<TabGeometry> {
-        Self::grouped_visible(available, rows, selected, &vec![false; rows.len()])
-    }
-
-    fn grouped_visible(
-        available: f32,
-        rows: &[usize],
-        selected: usize,
-        visible: &[bool],
-    ) -> Vec<TabGeometry> {
-        if rows.is_empty() {
-            return Vec::new();
-        }
-        let available = available.max(0.0);
-        let mut groups = Vec::new();
-        let mut start = 0;
-        while start < rows.len() {
-            let end = start + rows[start..].partition_point(|row| *row == rows[start]);
-            groups.push(start..end);
-            start = end;
-        }
-        let active_group = groups
-            .iter()
-            .position(|group| group.contains(&selected))
-            .unwrap();
-        // At normal sizes there is real air between workspaces, not merely an
-        // outline. On tiny tracks reserve most of the width for actual tabs.
-        let gap = TAB_GROUP_GAP.min(available / (groups.len() as f32 * 4.0));
-        let label_width = group_label_width(available, groups.len());
-        let labels_width = label_width * groups.len() as f32;
-        let content = (available - gap * (groups.len() - 1) as f32 - labels_width).max(0.0);
-        let compact_ideal =
-            |count: usize| (56.0 + (56.0 + TAB_GAP) * (count - 1) as f32).min(144.0);
-        let compact_total: f32 = groups
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != active_group)
-            .map(|(_, group)| compact_ideal(group.len()))
-            .sum();
-        // Even hundreds of remote sessions must not squeeze the current row
-        // down to the same tiny tabs. Every remote session still gets a lip.
-        let compact_budget = compact_total.min(content * 0.35);
-        let active = &groups[active_group];
-        let active_layout = Self::new(content - compact_budget, active.len());
-        let active_visible = &visible[active.clone()];
-        let active_tabs = active_layout.group_geometry(
-            content - compact_budget,
-            selected - active.start,
-            active_visible,
-        );
-        let active_start = active_tabs.first().map_or(0.0, |tab| tab.left);
-        let active_used = active_tabs
-            .last()
-            .map_or(0.0, |tab| tab.left + tab.width - active_start);
-        let used = active_used + compact_budget + gap * (groups.len() - 1) as f32 + labels_width;
-        let mut left = ((available - used) / 2.0).max(0.0);
-        let mut tabs = Vec::with_capacity(rows.len());
-        for (group_index, group) in groups.iter().enumerate() {
-            left += label_width;
-            let width = if group_index == active_group {
-                active_used
-            } else {
-                compact_budget * compact_ideal(group.len()) / compact_total
-            };
-            if group_index == active_group {
-                for mut tab in active_tabs.iter().copied() {
-                    tab.left += left - active_start;
-                    tabs.push(tab);
-                }
-            } else {
-                let tab_width = if group.len() == 1 {
-                    width
-                } else {
-                    width * 0.65
-                }
-                .min(56.0);
-                let step = if group.len() == 1 {
-                    0.0
-                } else {
-                    (width - tab_width) / (group.len() - 1) as f32
-                };
-                for position in 0..group.len() {
-                    tabs.push(TabGeometry {
-                        left: left + step * position as f32,
-                        width: tab_width,
-                        height: TAB_HEIGHT - 4.0,
-                    });
-                }
-            }
-            left += width + gap;
-        }
-        tabs
-    }
-
-    fn new(available: f32, count: usize) -> Self {
-        let available = available.max(0.0);
-        let count = count.max(1);
-        let active_width = if count == 1 {
-            available.min(208.0)
-        } else {
-            (available * 0.55).min(208.0)
-        }
-        .floor();
-        let inactive_width = (active_width - 12.0).max(active_width * 0.9).floor();
-        let visible_width = ((active_width + inactive_width) / 2.0).floor();
-        let step = if count == 1 {
-            0.0
-        } else {
-            ((available - active_width) / (count - 1) as f32)
-                // Leave a little air at normal widths, compressing only crowded rows.
-                .min(inactive_width + TAB_GAP)
-        };
-        let used = active_width + step * (count - 1) as f32;
-        Self {
-            start: (available - used) / 2.0,
-            active_width,
-            visible_width,
-            inactive_width,
-            step,
-            right_step: step,
-        }
-    }
-
-    fn group_geometry(self, available: f32, selected: usize, visible: &[bool]) -> Vec<TabGeometry> {
-        let count = visible.len();
-        if count == 0 {
-            return Vec::new();
-        }
-        let available = available.max(0.0);
-        let widths: Vec<f32> = (0..count)
-            .map(|position| {
-                if position == selected {
-                    self.active_width
-                } else if visible[position] {
-                    self.visible_width
-                } else {
-                    self.inactive_width
-                }
-            })
-            .collect();
-        let heights: Vec<f32> = (0..count)
-            .map(|position| {
-                if position == selected {
-                    TAB_HEIGHT
-                } else if visible[position] {
-                    TAB_HEIGHT - 2.0
-                } else {
-                    TAB_HEIGHT - 4.0
-                }
-            })
-            .collect();
-        let uncrowded_used: f32 =
-            widths.iter().sum::<f32>() + TAB_GAP * count.saturating_sub(1) as f32;
-        if uncrowded_used <= available {
-            let mut left = (available - uncrowded_used) / 2.0;
-            return (0..count)
-                .map(|position| {
-                    let tab = TabGeometry {
-                        left,
-                        width: widths[position],
-                        height: heights[position],
-                    };
-                    left += widths[position] + TAB_GAP;
-                    tab
-                })
-                .collect();
-        }
-        let step = if count == 1 {
-            0.0
-        } else {
-            (available - self.active_width) / (count - 1) as f32
-        };
-        (0..count)
-            .map(|position| {
-                let width = widths[position];
-                let left = step * position.min(selected) as f32
-                    + if position > selected {
-                        self.active_width - width + step * (position - selected) as f32
-                    } else {
-                        0.0
-                    };
-                TabGeometry {
-                    left,
-                    width,
-                    height: heights[position],
-                }
-            })
-            .collect()
-    }
-
-    fn geometry(self, position: usize, selected: usize) -> TabGeometry {
-        TabGeometry {
-            left: self.start
-                + self.step * position.min(selected) as f32
-                + if position > selected {
-                    self.active_width - self.inactive_width
-                        + self.right_step * (position - selected) as f32
-                } else {
-                    0.0
-                },
-            width: if position == selected {
-                self.active_width
-            } else {
-                self.inactive_width
-            },
-            height: if position == selected {
-                TAB_HEIGHT
-            } else {
-                TAB_HEIGHT - 4.0
-            },
-        }
-    }
-
-    fn paint_order(count: usize, selected: usize) -> impl Iterator<Item = usize> {
-        (0..selected)
-            .chain((selected + 1..count).rev())
-            .chain(std::iter::once(selected))
-    }
-
-    /// A hovered tab rises above every other tab, including the focused one,
-    /// so it can be inspected without changing focus.
-    fn hover_paint_order(count: usize, selected: usize, hovered: Option<usize>) -> Vec<usize> {
-        let mut order: Vec<_> = Self::paint_order(count, selected).collect();
-        if let Some(hovered) = hovered.filter(|&hovered| hovered < count) {
-            order.retain(|&i| i != hovered);
-            order.push(hovered);
-        }
-        order
-    }
-
-    /// Pop a hovered tab out: full height and at least the focused tab's width.
-    /// It grows only rightward (shifting left at the track's end), so the
-    /// pointer that hovered it always stays inside and hover cannot flicker.
-    fn pop_out(tab: TabGeometry, focused_width: f32, available: f32) -> TabGeometry {
-        let width = tab.width.max(focused_width).max(160.0).min(available);
-        TabGeometry {
-            left: tab.left.min(available - width).max(0.0),
-            width,
-            height: TAB_HEIGHT,
-        }
-    }
-
-    #[cfg(test)]
-    fn exposed(tabs: &[TabGeometry], position: usize, selected: usize) -> (f32, f32) {
-        let order: Vec<_> = Self::paint_order(tabs.len(), selected).collect();
-        let rank = order.iter().position(|&i| i == position).unwrap();
-        Self::exposed_under(tabs, position, &order[rank + 1..])
-    }
-
-    /// For a normal stack, every tab above one left of selection lies to its
-    /// right, and vice versa. When both edges are ordered, only the nearest
-    /// neighbour can set the visible lip. This also holds mid-animation as
-    /// long as the sampled edges are still ordered. A popped or crossing tab
-    /// instead uses the actual higher paint layers, as before.
-    fn exposed_slots(
-        tabs: &[TabGeometry],
-        selected: usize,
-        hovered: Option<usize>,
-    ) -> Vec<(f32, f32)> {
-        if hovered.is_none()
-            && tabs.iter().all(|tab| tab.width > 0.)
-            && tabs
-                .windows(2)
-                .all(|w| w[0].left < w[1].left && w[0].left + w[0].width <= w[1].left + w[1].width)
-        {
-            return tabs
-                .iter()
-                .enumerate()
-                .map(|(i, tab)| {
-                    let mut left = tab.left;
-                    let mut right = left + tab.width;
-                    if i < selected {
-                        right = right.min(tabs[i + 1].left);
-                    } else if i > selected {
-                        left = left.max(tabs[i - 1].left + tabs[i - 1].width);
-                    }
-                    (left, (right - left).max(0.))
-                })
-                .collect();
-        }
-        let order = Self::hover_paint_order(tabs.len(), selected, hovered);
-        let mut slots = vec![(0., 0.); tabs.len()];
-        for (rank, &i) in order.iter().enumerate() {
-            slots[i] = Self::exposed_under(tabs, i, &order[rank + 1..]);
-        }
-        slots
-    }
-
-    fn exposed_under(tabs: &[TabGeometry], position: usize, above: &[usize]) -> (f32, f32) {
-        let tab = tabs[position];
-        let mut left = tab.left;
-        let mut right = tab.left + tab.width;
-        for other in above.iter().map(|&i| tabs[i]) {
-            if other.left >= right || other.left + other.width <= left {
-                continue;
-            }
-            if other.left > left {
-                right = right.min(other.left);
-            } else {
-                left = left.max(other.left + other.width).min(right);
-            }
-        }
-        (left, (right - left).max(0.0))
-    }
-}
-
-struct TabTween {
-    target: TabGeometry,
-    left: AnimatedValue,
-    width: AnimatedValue,
-    height: AnimatedValue,
-}
-
-impl TabTween {
-    fn new(target: TabGeometry, duration: Duration) -> Self {
-        Self {
-            target,
-            left: AnimatedValue::new(target.left, duration),
-            width: AnimatedValue::new(target.width, duration),
-            height: AnimatedValue::new(target.height, duration),
-        }
-    }
-
-    fn sample(&mut self, now: Instant) -> TabGeometry {
-        TabGeometry {
-            left: self.left.sample(now),
-            width: self.width.sample(now),
-            height: self.height.sample(now),
-        }
-    }
+/// The coaching prompt can only use the space beyond both the painted and
+/// incoming marks. It must not shift the center of the tab strip.
+fn coach_chip_left(available: f32, right: f32) -> Option<f32> {
+    let left = available - notifications::COACH_CHIP_WIDTH - 8.;
+    (left >= right + 16.).then_some(left)
 }
 
 #[derive(Default)]
 pub(super) struct TabMotion {
-    tabs: HashMap<u64, TabTween>,
-    available: Option<f32>,
+    strip: ink::Motion,
     pub(super) hit_targets: Vec<(usize, f32)>,
     pub(super) header_offset: f32,
     pub(super) version_width: f32,
-    /// Motion key of the tab under the pointer, popped out for inspection.
     hovered: Option<u64>,
+    actions: Option<u64>,
 }
 
 impl TabMotion {
-    fn sample(
-        &mut self,
-        targets: &[(u64, TabGeometry)],
-        available: f32,
-        duration: Duration,
-        now: Instant,
-    ) -> Vec<TabGeometry> {
-        // A window resize must not leave animated tabs outside the new bounds.
-        let snap = self.available != Some(available) || duration.is_zero();
-        self.available = Some(available);
-        let keys: HashSet<_> = targets.iter().map(|(key, _)| *key).collect();
-        self.tabs.retain(|key, _| keys.contains(key));
-        targets
-            .iter()
-            .map(|(key, target)| {
-                let tween = self
-                    .tabs
-                    .entry(*key)
-                    .or_insert_with(|| TabTween::new(*target, duration));
-                if snap {
-                    *tween = TabTween::new(*target, duration);
-                } else if tween.target != *target {
-                    tween.left.set(target.left, now);
-                    tween.width.set(target.width, now);
-                    tween.height.set(target.height, now);
-                    tween.target = *target;
-                }
-                tween.sample(now)
-            })
-            .collect()
-    }
-
     pub(super) fn is_animating(&self) -> bool {
-        self.tabs.values().any(|tab| {
-            tab.left.is_animating() || tab.width.is_animating() || tab.height.is_animating()
-        })
+        self.strip.is_animating()
     }
 
     #[cfg(test)]
     fn settle(&mut self) {
-        for tab in self.tabs.values_mut() {
-            tab.sample(Instant::now() + Duration::from_secs(1));
-        }
+        self.strip.settle();
     }
 }
 
@@ -516,8 +107,7 @@ impl Workspace {
             .unwrap_or((self.active_row + 1) % STRIP_COUNT)
     }
 
-    /// Rename and close pills for a hovered tab. They float over the title's
-    /// faded end, so they never take width away from the title.
+    /// The marks stay fixed when the pointer moves down to these controls.
     fn render_tab_actions(
         &self,
         index: usize,
@@ -542,6 +132,8 @@ impl Workspace {
         if can_rename {
             actions.push(
                 pill(div().id("rename-session-button"))
+                    .role(gpui::Role::Button)
+                    .aria_label("Rename session")
                     .debug_selector(|| "rename-session-button".into())
                     .hover(|style| {
                         style
@@ -551,6 +143,7 @@ impl Workspace {
                     .tooltip(|_, cx| cx.new(|_| TabTooltip("Rename session (F2)".into())).into())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
+                        this.live_tabs.actions = None;
                         this.rename_session(&RenameSession, window, cx);
                     }))
                     .child(
@@ -564,6 +157,8 @@ impl Workspace {
         }
         actions.push(
             pill(div().id(("close-session-button", index)))
+                .role(gpui::Role::Button)
+                .aria_label("Close tab")
                 .debug_selector(move || format!("close-session-button-{index}"))
                 .text_size(px(16.0))
                 .hover(|style| {
@@ -583,6 +178,7 @@ impl Workspace {
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
+                    this.live_tabs.actions = None;
                     this.set_active(index, cx);
                     this.close_panel(&ClosePanel, window, cx);
                 }))
@@ -713,70 +309,32 @@ impl Workspace {
             - TAB_CLOSE_WIDTH
             - version_width)
             .max(0.0);
-        let rows: Vec<_> = entries.iter().map(|(_, row, _)| *row).collect();
-        let viewport_w = canvas_width.max(1.0);
-        let camera_x = self.camera_target[self.active_row];
-        let mut panel_left = 0.0;
-        let mut on_screen = HashSet::new();
-        for index in self
-            .row_indices(self.active_row)
-            .filter(|&index| !self.slots[index].closing)
-        {
-            let width = self.slot_width(index, viewport_w);
-            let start = panel_left - camera_x;
-            let visible_overlap = (start + width).min(viewport_w) - start.max(0.0);
-            if visible_overlap >= 24.0 {
-                on_screen.insert(index);
-            }
-            panel_left += width + GAP;
-        }
-        let visible: Vec<bool> = entries
+        let keys: Vec<_> = entries
             .iter()
-            .map(|(index, row, _)| {
-                *row == self.active_row && index.is_some_and(|index| on_screen.contains(&index))
+            .map(|&(index, row, _)| {
+                let key = index
+                    .map(|i| self.slots[i].panel.entity_id().as_u64())
+                    .unwrap_or(u64::MAX - row as u64);
+                (key, row)
             })
             .collect();
-        let layout = TabLayout::grouped_visible(available, &rows, selected, &visible);
-        let keys: Vec<u64> = entries
-            .iter()
-            .map(|(index, row, _)| {
-                index
-                    .map(|index| self.slots[index].panel.entity_id().as_u64())
-                    .unwrap_or(u64::MAX - *row as u64)
-            })
-            .collect();
-        // The hovered tab pops out over its neighbours. Layout (hit targets,
-        // coach space) still uses the resting geometry.
-        let hovered = self
-            .live_tabs
-            .hovered
-            .and_then(|key| keys.iter().position(|k| *k == key))
-            .filter(|&position| position != selected && entries[position].0.is_some());
-        let focused_width = layout.get(selected).map_or(0.0, |tab| tab.width);
-        let targets: Vec<_> = keys
-            .iter()
-            .enumerate()
-            .map(|(position, key)| {
-                let tab = layout[position];
-                let tab = if Some(position) == hovered {
-                    TabLayout::pop_out(tab, focused_width, available)
-                } else {
-                    tab
-                };
-                (*key, tab)
-            })
-            .collect();
-        // Never chase camera coordinates or clipped-panel widths. Focus only
-        // nudges tab geometry, with its own short, continuously retargeted tween.
-        let geometry = self.live_tabs.sample(
-            &targets,
+        let duration = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            transition::policy(Transition::Focus).duration
+        };
+        self.live_tabs.strip.update(
             available,
-            transition::policy(Transition::Focus).duration,
+            &keys,
+            Some(selected),
+            true,
             Instant::now(),
+            duration,
         );
-        // Never reserve width or squeeze the tabs for a hint. Check both the
-        // current and destination geometry so an incoming tab cannot cross it.
-        let coach_left = coach_chip_left(available, &geometry, &layout);
+        if self.live_tabs.is_animating() {
+            window.request_animation_frame();
+        }
+        let coach_left = coach_chip_left(available, self.live_tabs.strip.right_edge());
         if coach_left.is_none() {
             self.coach.hover_hint(false, learning::now());
         }
@@ -795,6 +353,8 @@ impl Workspace {
         });
         let mut tabs = div()
             .id("live-session-tabs")
+            .role(gpui::Role::TabList)
+            .aria_label("Session tabs")
             .debug_selector(|| "live-session-tabs".into())
             .absolute()
             .top_0()
@@ -806,311 +366,232 @@ impl Workspace {
         self.live_tabs.header_offset = version_width + status_width;
         self.live_tabs.version_width = version_width;
         self.live_tabs.hit_targets.clear();
-        let paint_order = TabLayout::hover_paint_order(entries.len(), selected, hovered);
-        let resting_slots = TabLayout::exposed_slots(&layout, selected, None);
-        let moving_slots = (hovered.is_some() || geometry != layout)
-            .then(|| TabLayout::exposed_slots(&geometry, selected, hovered));
-        let visible_slots = moving_slots.as_ref().unwrap_or(&resting_slots);
-        let mut tab_bodies = Vec::with_capacity(entries.len());
-        let mut slots = Vec::with_capacity(entries.len());
-        for &position in &paint_order {
-            let (index, row, _) = entries[position];
+        // Unmounting the popover (for example, via F2) does not generate
+        // a pointer-leave event. Do not resurrect it after the dialog closes.
+        if self.rename_editor.is_some()
+            || self
+                .live_tabs
+                .actions
+                .is_some_and(|key| !keys.iter().any(|&(k, _)| k == key))
+        {
+            self.live_tabs.actions = None;
+        }
+        let theme = Theme::global();
+        let scale = window.scale_factor();
+        let hovered = self.live_tabs.hovered.or(self.live_tabs.actions);
+        let mut popup = None;
+        for (position, &(index, row, in_row)) in entries.iter().enumerate() {
+            let slot = self.live_tabs.strip.slots[position];
+            let (left, right) = slot.bounds(scale);
+            let key = keys[position].0;
             let focused = position == selected;
-            let popped = Some(position) == hovered;
-            let hot = index.is_some() && self.live_tabs.hovered == Some(keys[position]);
-            let compact = row != self.active_row && !popped;
-            let key = keys[position];
-            let accent = Theme::global().workspace_accent(row);
-            let background = Theme::global()
-                .panel_background(focused)
-                .blend(accent.opacity(if focused { 0.16 } else { 0.05 }));
-            let current = geometry[position];
-            let (exposed_left, visible) = visible_slots[position];
-            // The pointer target is the tab's resting slot, never its popped
-            // or animating body. A popped tab is a preview only: it must not
-            // swallow the hover and clicks meant for the neighbours it covers,
-            // and a slot that never moves under the pointer cannot flicker.
-            let (slot_left, slot_width) = resting_slots[position];
-            if let Some(index) = index {
-                let x = slot_left + slot_width / 2.0;
-                self.live_tabs.hit_targets.push((index, x));
-            }
-            let padding = (visible / 12.0).min(6.0);
-            let (title, emoji, ring, outline) = match index {
-                Some(index) => {
-                    let panel = self.slots[index].panel.read(cx);
-                    (
-                        folder_session_title(&panel.session_id, panel.title.as_ref()),
-                        jcode_core::id::extract_session_name(&panel.session_id)
-                            .map(jcode_core::id::session_icon)
-                            .unwrap_or("💫"),
-                        panel.tab_ring(),
-                        Some(panel.tab_outline()),
-                    )
+            let panel = index.map(|i| self.slots[i].panel.read(cx));
+            let title = panel.map_or_else(
+                || "Empty workspace".into(),
+                |panel| folder_session_title(&panel.session_id, panel.title.as_ref()),
+            );
+            let mut label = format!("Workspace {}, {title}", row + 1);
+            if let Some(panel) = panel {
+                if let Some((done, total)) = panel.latest_todo_progress().filter(|&(_, n)| n > 0) {
+                    label.push_str(&format!(", {done} of {total} tasks complete"));
                 }
-                None => ("Empty workspace".into(), "📁", None, None),
-            };
-            let tab_bg = match ring {
-                Some(ring) => background.blend(ring.tint()),
-                None => background,
-            };
-            let hover_bg = Theme::global().PANEL_BG.blend(accent.opacity(0.20));
-            // Fade toward the tab fill instead of an ellipsis, so long titles
-            // use the whole tab and trail off softly at the right edge.
-            let fade = |bg: gpui::Rgba| {
-                gpui::linear_gradient(
-                    90.,
-                    gpui::linear_color_stop(gpui::Rgba { a: 0., ..bg }, 0.),
-                    gpui::linear_color_stop(bg, 1.),
-                )
-            };
-            let show_actions = index.is_some() && row == self.active_row && slot_width >= 88.0;
-            let fill = tab_surface(if hot { hover_bg } else { tab_bg });
-            let text = div()
-                .absolute()
-                .left(px(exposed_left - current.left))
-                .flex_none()
-                .w(px((visible - 2.0).max(0.0)))
-                .min_w_0()
-                .overflow_hidden()
-                .px(px(padding))
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(px((visible / 12.0).min(4.0)))
-                .child(
+                if let Some(ring) = panel.tab_ring() {
+                    label.push_str(", ");
+                    label.push_str(ring.description());
+                }
+            }
+            // Mobile only needs the expanded number. Keep the other numbers
+            // as quiet, clickable workspace shortcuts for a desktop pointer.
+            if in_row == 0 {
+                let number_left = ((slot.left - slot.number) * scale).round() / scale;
+                let number_width = left - number_left;
+                tabs = tabs.child(
                     div()
-                        .debug_selector(move || match index {
-                            Some(index) => format!("live-session-tab-{index}-emoji"),
-                            None => "live-session-empty-tab-emoji".into(),
-                        })
-                        .flex_none()
-                        .size(px((visible - 2.0 - 2.0 * padding).clamp(1.0, 20.0)))
+                        .id(("workspace-tab-group-label", row))
+                        .debug_selector(move || format!("workspace-tab-group-label-{row}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Workspace {}", row + 1))
+                        .absolute()
+                        .left(px(number_left))
+                        .w(px(number_width))
+                        .h(px(TAB_HEIGHT))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px((visible - 2.0 - 2.0 * padding).clamp(1.0, 14.0)))
-                        .child(emoji),
-                )
-                .when(!compact && (focused || visible >= 52.0), |el| {
-                    el.child(
-                        div()
-                            .debug_selector(move || match index {
-                                Some(index) => format!("live-session-tab-{index}-title"),
-                                None => "live-session-empty-tab-title".into(),
-                            })
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(title.clone())
-                            .child(
-                                div()
-                                    .debug_selector(move || match index {
-                                        Some(index) => format!("live-session-tab-{index}-fade"),
-                                        None => "live-session-empty-tab-fade".into(),
-                                    })
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .right_0()
-                                    .w(px(20.0))
-                                    .bg(fade(fill)),
-                            ),
-                    )
-                });
-            tab_bodies.push(
-                div()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .occlude()
+                        .rounded_full()
+                        .text_size(px(12.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.TEXT.opacity(0.40 + 0.60 * slot.expansion))
+                        .hover(|el| el.bg(theme.TEXT.opacity(0.1)).text_color(theme.TEXT))
+                        .when(number_width >= 7., |el| el.child((row + 1).to_string()))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| TabTooltip(format!("Workspace {}", row + 1).into()))
+                                .into()
+                        })
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                this.select_row(row, this.active_position_in_row());
+                                this.overview = false;
+                                this.overview_progress.set(0., Instant::now());
+                                this.focus_active(window, cx);
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+            tabs = tabs.child(
+                ink::mark(slot, panel, 2.)
                     .debug_selector(move || match index {
-                        Some(index) => format!("live-session-tab-{index}"),
+                        Some(i) => format!("live-session-tab-{i}"),
                         None => "live-session-empty-tab".into(),
-                    })
-                    .absolute()
-                    .left(px(current.left))
-                    .bottom(px(TAB_FLOAT_GAP))
-                    .w(px(current.width))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .h(px(current.height))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    // Crowded off-screen tabs can be narrower than two pixels.
-                    // Their border must not force the layout wider than its slot.
-                    // Use this single outline on every edge. An extra accent
-                    // stripe makes the top heavier and squares off the corners.
-                    .border(px((current.width / 2.0).min(1.0)))
-                    .border_color(match ring {
-                        // The ring paints the outline itself. Hide the static
-                        // border so progress reads as filling, not overlaying.
-                        Some(_) => accent.opacity(0.0),
-                        None if focused => accent,
-                        None => accent.opacity(0.35),
-                    })
-                    .bg(fill)
-                    .text_size(px(11.0))
-                    .when(focused, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
-                    .when(popped, |el| el.shadow_md())
-                    .text_color(if focused || hot {
-                        Theme::global().TEXT
-                    } else {
-                        Theme::global().TEXT_DIM
                     })
                     .when(focused && index.is_some(), |el| {
                         el.child(div().absolute().inset_0().debug_selector(move || {
                             format!("live-session-tab-{}-focused", index.unwrap())
                         }))
-                    })
-                    .child(text)
-                    .when_some(outline.filter(|_| ring.is_some()), |el, outline| {
-                        let index = index.unwrap();
-                        el.child(
-                            div()
-                                .debug_selector(move || format!("live-session-tab-{index}-ring"))
-                                .absolute()
-                                .inset_0()
-                                .child(outline),
-                        )
                     }),
             );
-            slots.push(
-                div()
-                    .id(("workspace-session", index.unwrap_or(usize::MAX)))
-                    .debug_selector(move || match index {
-                        Some(index) => format!("live-session-tab-{index}-slot"),
-                        None => "live-session-empty-tab-slot".into(),
-                    })
-                    .absolute()
-                    .left(px(slot_left))
-                    .bottom(px(TAB_FLOAT_GAP))
-                    .w(px(slot_width))
-                    .h(px(TAB_HEIGHT))
-                    .occlude()
-                    .cursor_pointer()
-                    // Actions float over the faded end of the title on hover,
-                    // so they never reserve width the title could be using.
-                    // Track the rendered tab's current right edge and height so
-                    // the buttons stay attached when a tab pops out or resizes.
-                    .when(show_actions, |el| {
-                        let tab_right = (exposed_left + visible).min(current.left + current.width);
-                        let slot_right = slot_left + slot_width;
-                        el.child(
-                            div()
-                                .absolute()
-                                .bottom(px(1.0))
-                                .h(px((current.height - 2.0).max(0.0)))
-                                .right(px(slot_right - tab_right + padding + 2.0))
-                                .flex()
-                                .items_center()
-                                .opacity(if hot { 1.0 } else { 0.0 })
-                                .child(div().h_full().w(px(16.0)).bg(fade(hover_bg)))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .rounded_r_full()
-                                        .bg(hover_bg)
-                                        .children(self.render_tab_actions(
-                                            index.unwrap(),
-                                            focused && can_rename,
-                                            cx,
-                                        )),
-                                ),
-                        )
-                    })
-                    .when(index.is_some(), |el| {
-                        el.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            let next = if *hovered {
-                                Some(key)
-                            } else if this.live_tabs.hovered == Some(key) {
-                                None
-                            } else {
-                                return;
-                            };
-                            if this.live_tabs.hovered != next {
-                                this.live_tabs.hovered = next;
+            if let Some(index) = index {
+                self.live_tabs.hit_targets.push((index, slot.center));
+                tabs = tabs.child(
+                    div()
+                        .id(("workspace-session", key))
+                        .debug_selector(move || format!("live-session-tab-{index}-slot"))
+                        .role(gpui::Role::Tab)
+                        .aria_selected(focused)
+                        .aria_label(label)
+                        .absolute()
+                        .left(px(left))
+                        .w(px(right - left))
+                        .h_full()
+                        .occlude()
+                        .cursor_pointer()
+                        .rounded_full()
+                        .hover(|el| el.bg(theme.TEXT.opacity(0.08)))
+                        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                            let old = this.live_tabs.hovered;
+                            if *over {
+                                this.live_tabs.hovered = Some(key);
+                            } else if old == Some(key) {
+                                this.live_tabs.hovered = None;
+                            }
+                            if this.live_tabs.hovered != old {
                                 cx.notify();
                             }
                         }))
-                    })
-                    .when_some(index, |el, index| {
-                        el.on_mouse_down(
+                        .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 window.prevent_default();
                                 this.set_active(index, cx);
                                 this.overview = false;
-                                this.overview_progress.set(0.0, Instant::now());
+                                this.overview_progress.set(0., Instant::now());
                                 this.focus_active(window, cx);
                                 cx.notify();
                             }),
-                        )
-                    }),
-            );
-        }
-        // Workspace numbers belong behind the floating tab bodies. In
-        // particular, a hovered tab may cover another workspace's label.
-        // Keep interaction slots above both layers without repainting ink.
-        let group_count = entries
-            .iter()
-            .filter(|(_, _, position)| *position == 0)
-            .count();
-        let label_width = group_label_width(available, group_count);
-        for (position, &(_, row, row_position)) in entries.iter().enumerate() {
-            if row_position != 0 {
-                continue;
-            }
-            let accent = Theme::global().workspace_accent(row);
-            let active = row == self.active_row;
-            tabs = tabs.child(
-                div()
-                    .id(("workspace-tab-group-label", row))
-                    .debug_selector(move || format!("workspace-tab-group-label-{row}"))
-                    .absolute()
-                    .left(px((layout[position].left - label_width).max(0.0)))
-                    .bottom(px(TAB_FLOAT_GAP))
-                    .w(px(label_width))
-                    .h(px(TAB_HEIGHT))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(accent)
-                    .occlude()
-                    .cursor_pointer()
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| TabTooltip(format!("Workspace {}", row + 1).into()))
-                            .into()
-                    })
-                    .child(
+                        ),
+                );
+                if hovered == Some(key) && self.rename_editor.is_none() {
+                    let panel = panel.unwrap();
+                    let emoji = jcode_core::id::extract_session_name(&panel.session_id)
+                        .map(jcode_core::id::session_icon)
+                        .unwrap_or("💫");
+                    let rename = focused && can_rename;
+                    let width = available.min(260.);
+                    // Put the actions immediately below the mark. The two hit
+                    // regions touch, so moving to them never crosses a neighbor.
+                    let x = (slot.center + if rename { 26. } else { 16. } - width)
+                        .clamp(0., available - width);
+                    popup = Some(
                         div()
-                            .w(px((label_width - 4.0).max(0.0)))
-                            .rounded(px(3.0))
-                            .text_center()
-                            .when(active, |el| el.bg(accent.opacity(0.16)))
-                            .child(format!("{}", row + 1)),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            let position = this.active_position_in_row();
-                            this.select_row(row, position);
-                            this.overview = false;
-                            this.overview_progress.set(0.0, Instant::now());
-                            this.focus_active(window, cx);
-                            cx.notify();
-                        }),
-                    ),
-            );
+                            .id(("tab-actions", key))
+                            .debug_selector(|| "tab-actions".into())
+                            .absolute()
+                            .left(px(x))
+                            .top(px(FOLDER_CONTENT_INSET))
+                            .w(px(width))
+                            .h(px(32.))
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .pl_2()
+                            .pr_1()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.PANEL_BORDER)
+                            .bg(gpui::Rgba {
+                                a: 1.,
+                                ..theme.PANEL_BG
+                            })
+                            .shadow_md()
+                            .text_color(theme.TEXT)
+                            .text_size(px(12.))
+                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                let old = this.live_tabs.actions;
+                                if *over {
+                                    this.live_tabs.actions = Some(key);
+                                } else if old == Some(key) {
+                                    this.live_tabs.actions = None;
+                                }
+                                if this.live_tabs.actions != old {
+                                    cx.notify();
+                                }
+                            }))
+                            .when(width >= 110., |el| el.child(emoji))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .debug_selector(move || {
+                                        format!("live-session-tab-{index}-title")
+                                    })
+                                    .child(title),
+                            )
+                            .children(self.render_tab_actions(index, rename, cx)),
+                    );
+                }
+            } else {
+                // There is no panel to rename or close in an empty workspace.
+                tabs = tabs.child(
+                    div()
+                        .id("empty-tab")
+                        .role(gpui::Role::Tab)
+                        .aria_selected(true)
+                        .aria_label(label)
+                        .absolute()
+                        .left(px(left))
+                        .w(px(right - left))
+                        .h_full()
+                        .tooltip(|_, cx| cx.new(|_| TabTooltip("Empty workspace".into())).into()),
+                );
+                if entries.len() == 1 && slot.right + 108. <= available {
+                    tabs = tabs.child(
+                        div()
+                            .debug_selector(|| "live-session-empty-tab-title".into())
+                            .absolute()
+                            .left(px(slot.center + 14.))
+                            .h(px(TAB_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(theme.TEXT_DIM)
+                            .child(title),
+                    );
+                }
+            }
         }
-        tabs = tabs.children(tab_bodies).children(slots);
+        tabs = tabs
+            .children(self.live_tabs.strip.underline())
+            .children(popup);
         // Sample only on existing redraws, never wake an idle window for FPS.
         let fps = self
             .fps_counter
@@ -1157,6 +638,8 @@ impl Workspace {
             .child(
                 div()
                     .id("tab-new-session")
+                    .role(gpui::Role::Button)
+                    .aria_label("New session")
                     .debug_selector(|| "tab-new-session".into())
                     .absolute()
                     .right(px(TAB_CLOSE_WIDTH))
@@ -1165,8 +648,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
-                    .text_size(px(20.0))
+                    .rounded_full()
+                    .text_size(px(22.0))
                     .text_color(Theme::global().TEXT_DIM)
                     .cursor_pointer()
                     .occlude()
@@ -1318,237 +801,11 @@ mod tests {
 
     #[test]
     fn coaching_chip_never_claims_current_or_incoming_tab_space() {
-        let left = TabGeometry {
-            left: 100.0,
-            width: 200.0,
-            height: 32.0,
-        };
-        let right = TabGeometry {
-            left: 600.0,
-            ..left
-        };
-        assert_eq!(coach_chip_left(1000.0, &[left], &[left]), Some(692.0));
-        assert_eq!(coach_chip_left(1000.0, &[left], &[right]), None);
-        assert_eq!(coach_chip_left(1000.0, &[right], &[left]), None);
-        for available in [0.0, 240.0, 400.0, 600.0] {
-            assert_eq!(coach_chip_left(available, &[left], &[left]), None);
+        assert_eq!(coach_chip_left(1000., 300.), Some(692.));
+        assert_eq!(coach_chip_left(1000., 800.), None);
+        for width in [0., 240., 400., 600.] {
+            assert_eq!(coach_chip_left(width, 300.), None);
         }
-    }
-
-    #[test]
-    fn workspace_tab_groups_prioritize_current_row_and_keep_number_order() {
-        let rows = [0, 0, 1, 1, 1, 3, 3];
-        for selected in 0..rows.len() {
-            let tabs = TabLayout::grouped(1400.0, &rows, selected);
-            for (i, tab) in tabs.iter().enumerate() {
-                assert_eq!(
-                    tab.width,
-                    if i == selected {
-                        208.0
-                    } else if rows[i] == rows[selected] {
-                        196.0
-                    } else {
-                        56.0
-                    }
-                );
-                assert_eq!(
-                    tab.height,
-                    TAB_HEIGHT - if i == selected { 0.0 } else { 4.0 }
-                );
-                if i > 0 && rows[i - 1] != rows[i] {
-                    assert!(
-                        (tab.left
-                            - tabs[i - 1].left
-                            - tabs[i - 1].width
-                            - TAB_GROUP_GAP
-                            - TAB_GROUP_LABEL_WIDTH)
-                            .abs()
-                            < 0.001
-                    );
-                }
-            }
-            assert!(
-                (tabs[0].left - TAB_GROUP_LABEL_WIDTH
-                    + tabs.last().unwrap().left
-                    + tabs.last().unwrap().width
-                    - 1400.0)
-                    .abs()
-                    < 0.001
-            );
-        }
-        // A single group preserves the tab motion within its label reservation.
-        let old = TabLayout::new(512.0 - TAB_GROUP_LABEL_WIDTH, 12);
-        for selected in 0..12 {
-            assert_eq!(
-                TabLayout::grouped(512.0, &[2; 12], selected),
-                (0..12)
-                    .map(|i| {
-                        let mut tab = old.geometry(i, selected);
-                        tab.left += TAB_GROUP_LABEL_WIDTH;
-                        tab
-                    })
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
-
-    #[test]
-    fn tab_exposure_matches_paint_order_for_resting_and_moving_stacks() {
-        let rows = [0, 0, 0, 0, 1, 1, 2, 2, 2];
-        for available in [0., 4., 96., 521., 1800.] {
-            for selected in 0..rows.len() {
-                let resting = TabLayout::grouped(available, &rows, selected);
-                for hovered in [None, Some(0), Some(rows.len() - 1)] {
-                    let mut tabs = resting.clone();
-                    if let Some(i) = hovered {
-                        tabs[i] = TabLayout::pop_out(tabs[i], tabs[selected].width, available);
-                    }
-                    for crossing in [false, true] {
-                        if crossing {
-                            tabs.swap(1, 3);
-                        }
-                        let order = TabLayout::hover_paint_order(tabs.len(), selected, hovered);
-                        let lips = TabLayout::exposed_slots(&tabs, selected, hovered);
-                        for (rank, &i) in order.iter().enumerate() {
-                            assert_eq!(
-                                lips[i],
-                                TabLayout::exposed_under(&tabs, i, &order[rank + 1..])
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "manual release microbenchmark for keyboard navigation hit slots"]
-    fn tab_exposure_profile() {
-        use std::hint::black_box;
-        for count in [6, 64, 256] {
-            let selected = count / 2;
-            let tabs = TabLayout::grouped(1184., &vec![0; count], selected);
-            let iterations = 200_000 / count;
-            for baseline in [true, false] {
-                let start = Instant::now();
-                for _ in 0..iterations {
-                    let tabs = black_box(tabs.as_slice());
-                    if baseline {
-                        for i in 0..count {
-                            black_box(TabLayout::exposed(tabs, i, selected));
-                        }
-                    } else {
-                        black_box(TabLayout::exposed_slots(tabs, selected, None));
-                    }
-                }
-                println!(
-                    "{count} tabs, baseline={baseline}: {} ns/layout",
-                    start.elapsed().as_nanos() / iterations as u128
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn workspace_tab_groups_keep_crowded_sessions_exposed_and_resize_in_bounds() {
-        assert!(TabLayout::grouped(0.0, &[], 0).is_empty());
-        for counts in [
-            [1, 1, 1, 1],
-            [1, 200, 1, 1],
-            [80, 2, 100, 40],
-            [20, 30, 40, 50],
-        ] {
-            let rows: Vec<_> = counts
-                .iter()
-                .enumerate()
-                .flat_map(|(row, count)| std::iter::repeat_n(row, *count))
-                .collect();
-            for available in [0.0, 40.0, 100.0, 352.0, 512.0, 800.0, 1600.0] {
-                for selected in [0, counts[0], counts[0] + counts[1], rows.len() - 1] {
-                    let tabs = TabLayout::grouped(available, &rows, selected);
-                    for (i, tab) in tabs.iter().enumerate() {
-                        assert!(tab.left.is_finite() && tab.width.is_finite());
-                        assert!(
-                            tab.left >= 0.0 && tab.left + tab.width <= available + 0.001,
-                            "available={available}, selected={selected}, i={i}, tab={tab:?}"
-                        );
-                        if available > 0.0 {
-                            assert!(
-                                TabLayout::exposed(&tabs, i, selected).1 > 0.0,
-                                "every session must retain a click target: available={available}, selected={selected}, i={i}"
-                            );
-                            if i > 0 && rows[i - 1] != rows[i] {
-                                assert!(tab.left > tabs[i - 1].left + tabs[i - 1].width);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn workspace_tab_groups_animate_focus_and_snap_safely_on_resize() {
-        let now = Instant::now();
-        let duration = Duration::from_millis(150);
-        let rows = [0, 0, 1, 1, 2, 2];
-        let targets = |available, selected| {
-            TabLayout::grouped(available, &rows, selected)
-                .into_iter()
-                .enumerate()
-                .map(|(i, tab)| (i as u64, tab))
-                .collect::<Vec<_>>()
-        };
-        let mut motion = TabMotion::default();
-        let first = motion.sample(&targets(1200.0, 0), 1200.0, duration, now);
-        assert_eq!(
-            first,
-            motion.sample(&targets(1200.0, 3), 1200.0, duration, now)
-        );
-        let middle = motion.sample(
-            &targets(1200.0, 3),
-            1200.0,
-            duration,
-            now + Duration::from_millis(50),
-        );
-        assert!(middle[3].width > first[3].width && middle[3].width < 208.0);
-        for i in [2, 4] {
-            assert!(
-                (middle[i].left
-                    - middle[i - 1].left
-                    - middle[i - 1].width
-                    - TAB_GROUP_GAP
-                    - TAB_GROUP_LABEL_WIDTH)
-                    .abs()
-                    < 0.001
-            );
-        }
-        assert_eq!(
-            middle,
-            motion.sample(
-                &targets(1200.0, 5),
-                1200.0,
-                duration,
-                now + Duration::from_millis(50)
-            ),
-            "retargeting must not jump"
-        );
-        let resized = motion.sample(
-            &targets(120.0, 5),
-            120.0,
-            duration,
-            now + Duration::from_millis(60),
-        );
-        assert!(!motion.is_animating());
-        assert_eq!(resized, TabLayout::grouped(120.0, &rows, 5));
-        assert!(
-            resized
-                .iter()
-                .all(|tab| tab.left >= 0.0 && tab.left + tab.width <= 120.001)
-        );
-        let reduced = motion.sample(&targets(120.0, 0), 120.0, Duration::ZERO, now);
-        assert_eq!(reduced, TabLayout::grouped(120.0, &rows, 0));
-        assert!(!motion.is_animating());
     }
 
     #[gpui::test]
@@ -1574,8 +831,10 @@ mod tests {
             vcx.run_until_parked();
             for selected in [4, 8, 0, 7, 3, 2, 6, 5, 1] {
                 workspace.update(vcx, |w, cx| {
-                    // Measure resting layout, not a tab popped out under the pointer.
-                    w.live_tabs.hovered = None;
+                    // Settle both animations before measuring the targets. The
+                    // test clock advances independently of the camera's Instant.
+                    w.camera_x[w.active_row] = w.camera_target[w.active_row];
+                    w.camera_started[w.active_row] = None;
                     w.live_tabs.settle();
                     cx.notify();
                 });
@@ -1658,7 +917,7 @@ mod tests {
         vcx.simulate_keystrokes("super-j super-j super-j");
         vcx.run_until_parked();
         assert_eq!(workspace.read_with(vcx, |w, _| w.active_row), 3);
-        assert!(vcx.debug_bounds("live-session-empty-tab-title").is_some());
+        assert!(vcx.debug_bounds("live-session-empty-tab").is_some());
         vcx.simulate_keystrokes("super-k");
         vcx.run_until_parked();
         assert_eq!(workspace.read_with(vcx, |w, _| w.active_row), 2);
@@ -1725,7 +984,7 @@ mod tests {
         let empty = vcx.debug_bounds("workspace-map-badge-0").unwrap();
         vcx.simulate_click(empty.center(), gpui::Modifiers::default());
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("live-session-empty-tab-title").is_some());
+        assert!(vcx.debug_bounds("live-session-empty-tab").is_some());
         assert!(vcx.debug_bounds("workspace-map-badge-0-active").is_some());
         assert!(vcx.debug_bounds("workspace-tab-group-label-0").is_some());
         workspace.update(vcx, |workspace, cx| {
@@ -1738,9 +997,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn live_tabs_ring_the_outline_while_working_and_keep_the_emoji_still(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn live_tabs_change_activity_without_shifting_the_ink(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut workspace = Workspace::for_test(learning::Coach::new(), cx);
             workspace.show_sidebar = false;
@@ -1749,7 +1006,7 @@ mod tests {
             workspace
         });
         vcx.run_until_parked();
-        let idle_title_left = vcx.debug_bounds("live-session-tab-0-title").unwrap().left();
+        let idle = vcx.debug_bounds("live-session-tab-0").unwrap();
         for (status, active) in [
             ("running", true),
             ("thinking", true),
@@ -1779,17 +1036,14 @@ mod tests {
                 cx.notify();
             });
             vcx.run_until_parked();
-            // Live turns paint the outline ring. Quiet states never animate,
-            // and the emoji itself never animates in any state.
-            let quiet = matches!(status, "idle" | "attached" | "connected");
-            if active || quiet {
-                assert_eq!(
-                    vcx.debug_bounds("live-session-tab-0-ring").is_some(),
-                    active,
-                    "status {status}",
-                );
-            }
-            assert!(vcx.debug_bounds("live-session-tab-1-spinner").is_none());
+            let working = workspace.read_with(vcx, |w, cx| {
+                w.slots[0]
+                    .panel
+                    .read(cx)
+                    .tab_ring()
+                    .is_some_and(|r| r.working())
+            });
+            assert_eq!(working, active, "status {status}");
             assert!(vcx.debug_bounds("panel-session-title").is_none());
             // Active sessions also show an inline transcript status.
             assert_eq!(
@@ -1797,39 +1051,17 @@ mod tests {
                 active,
                 "inline status {status}",
             );
-            let title = vcx.debug_bounds("live-session-tab-0-title").unwrap();
-            assert!(vcx.debug_bounds("live-session-tab-0-spinner").is_none());
-            assert!(vcx.debug_bounds("live-session-tab-1-ring").is_none());
-            let emoji = vcx.debug_bounds("live-session-tab-0-emoji").unwrap();
-            assert!(emoji.right() <= title.left());
+            assert_eq!(vcx.debug_bounds("live-session-tab-0").unwrap(), idle);
+            assert!(vcx.debug_bounds("live-session-tab-0-title").is_none());
             assert_eq!(
-                title.left(),
-                idle_title_left,
-                "activity must not shift the title"
+                vcx.debug_bounds("live-session-tab-1").unwrap().size,
+                idle.size
             );
         }
     }
 
-    #[test]
-    fn live_tabs_leave_a_small_gap_between_uncrowded_sessions() {
-        for rows in [vec![0, 0, 0, 0], vec![0, 0, 1, 1]] {
-            for selected in 0..rows.len() {
-                let tabs = TabLayout::grouped(1600.0, &rows, selected);
-                for (i, pair) in tabs.windows(2).enumerate() {
-                    if rows[i] == rows[i + 1] {
-                        assert!(
-                            (pair[1].left - pair[0].left - pair[0].width - TAB_GAP).abs() < 0.001
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// A popped tab is only a preview. The pointer always addresses the tab
-    /// whose resting slot it is over, even where a popped neighbour covers it.
     #[gpui::test]
-    fn hover_and_click_follow_resting_slots_under_a_popped_tab(cx: &mut gpui::TestAppContext) {
+    fn hover_and_click_follow_stable_ink_slots(cx: &mut gpui::TestAppContext) {
         cx.update(crate::bind_workspace_keys);
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut w = Workspace::for_test(learning::Coach::new(), cx);
@@ -1854,8 +1086,7 @@ mod tests {
                 .unwrap()
                 .center()
         };
-        // Sweep both ways without leaving the row, so each move starts under
-        // the previous tab's popped body.
+        // Sweep both ways without leaving the row while the preview follows.
         for i in [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1, 0] {
             let point = slot(vcx, i);
             vcx.simulate_mouse_move(point, None, gpui::Modifiers::default());
@@ -1876,7 +1107,7 @@ mod tests {
                 "slot {i} must not move under the pointer"
             );
         }
-        // Tab 1 is popped over tab 2's slot. Clicking there selects tab 2.
+        // The preview for tab 1 must not steal a click on tab 2.
         let (over, under) = (slot(vcx, 1), slot(vcx, 2));
         vcx.simulate_mouse_move(over, None, gpui::Modifiers::default());
         vcx.run_until_parked();
@@ -1886,7 +1117,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn workspace_number_stays_in_its_resting_slot_when_tab_pops_out(cx: &mut gpui::TestAppContext) {
+    fn workspace_number_stays_visible_during_title_preview(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut w = Workspace::for_test(learning::Coach::new(), cx);
             w.show_sidebar = false;
@@ -1917,106 +1148,8 @@ mod tests {
             before
         );
         let tab = vcx.debug_bounds("live-session-tab-2").unwrap();
-        assert!(
-            tab.left() < before.right(),
-            "pop-out must cover the resting badge"
-        );
-    }
-
-    #[test]
-    fn stacked_tab_surfaces_occlude_underlying_titles_in_translucent_themes() {
-        for alpha in [0.0, 0.35, 0.75, 1.0] {
-            let color = gpui::Rgba {
-                r: 0.12,
-                g: 0.18,
-                b: 0.24,
-                a: alpha,
-            };
-            let surface = tab_surface(color);
-            assert_eq!(surface.a, 1.0);
-            assert_eq!(
-                (surface.r, surface.g, surface.b),
-                (color.r, color.g, color.b)
-            );
-        }
-    }
-
-    #[test]
-    fn hovered_tab_pops_out_on_top_without_leaving_the_pointer() {
-        let order = TabLayout::hover_paint_order(4, 1, Some(3));
-        assert_eq!(order.last(), Some(&3), "hovered tab paints above focus");
-        assert_eq!(order.len(), 4);
-        assert_eq!(TabLayout::hover_paint_order(4, 1, None).last(), Some(&1));
-        for available in [100.0, 400.0, 1200.0] {
-            for left in [0.0, 50.0, available - 40.0] {
-                let rest = TabGeometry {
-                    left,
-                    width: 40.0,
-                    height: TAB_HEIGHT - 4.0,
-                };
-                let pop = TabLayout::pop_out(rest, 208.0, available);
-                assert_eq!(pop.height, TAB_HEIGHT);
-                assert!(pop.width >= rest.width);
-                assert!(pop.left >= 0.0 && pop.left + pop.width <= available + 0.001);
-                // Every point of the resting tab stays covered by the popped tab.
-                assert!(pop.left <= rest.left + 0.001);
-                assert!(pop.left + pop.width >= rest.left + rest.width - 0.001);
-            }
-        }
-    }
-
-    #[test]
-    fn live_tabs_overlap_preserves_folder_width_and_centers_the_stack() {
-        for available in [0.0, 40.0, 180.0, 352.0, 800.0, 2400.0] {
-            for count in 1..=200 {
-                let layout = TabLayout::new(available, count);
-                for selected in [0, count / 2, count - 1] {
-                    let first = layout.geometry(0, selected);
-                    let last = layout.geometry(count - 1, selected);
-                    assert!(first.left >= 0.0);
-                    assert!(last.left + last.width <= available + 0.001);
-                    assert!((first.left - (available - last.left - last.width)).abs() < 0.001);
-                    let active = layout.geometry(selected, selected);
-                    assert!(active.width >= layout.inactive_width);
-                    assert_eq!(
-                        TabLayout::paint_order(count, selected).last(),
-                        Some(selected)
-                    );
-                    if available > 0.0 && count > 1 {
-                        assert!(layout.step > 0.0);
-                    }
-                }
-            }
-        }
-        let crowded = TabLayout::new(512.0, 12);
-        assert_eq!(crowded.active_width, 208.0);
-        assert_eq!(crowded.inactive_width, 196.0);
-        assert!(crowded.step < crowded.inactive_width);
-        assert!(TabLayout::new(1152.0, 3).start > 0.0);
-    }
-
-    #[test]
-    fn live_tabs_center_two_and_four_panel_groups_with_subtle_focus_motion() {
-        for available in [40.0, 192.0, 512.0, 1152.0, 1600.0] {
-            for count in [2, 4, 6, 12, 200] {
-                let layout = TabLayout::new(available, count);
-                for selected in 0..count {
-                    let tabs: Vec<_> = (0..count).map(|i| layout.geometry(i, selected)).collect();
-                    let first = tabs[0];
-                    let last = tabs[count - 1];
-                    assert!((first.left + last.left + last.width - available).abs() < 0.001);
-                    for (i, tab) in tabs.iter().enumerate() {
-                        assert!(tab.left >= 0.0);
-                        assert!(tab.left + tab.width <= available + 0.001);
-                        assert!(TabLayout::exposed(&tabs, i, selected).1 > 0.0);
-                        let next = layout.geometry(i, (selected + 1) % count);
-                        assert!((next.left - tab.left).abs() <= 12.001);
-                        assert!((next.width - tab.width).abs() <= 12.001);
-                        assert!((next.height - tab.height).abs() <= 4.001);
-                    }
-                }
-            }
-        }
+        assert!(tab.left() >= before.right());
+        assert!(vcx.debug_bounds("tab-actions").unwrap().top() >= tab.bottom());
     }
 
     #[gpui::test]
@@ -2104,13 +1237,11 @@ mod tests {
         let initial = selectors.map(|selector| vcx.debug_bounds(selector).unwrap());
         let track = vcx.debug_bounds("live-session-tabs").unwrap();
         assert!(
-            ((initial[0].left() - px(TAB_GROUP_LABEL_WIDTH) + initial[3].right()) / 2.0
-                - track.center().x)
-                .abs()
+            ((initial[0].left() - px(8.) + initial[3].right()) / 2.0 - track.center().x).abs()
                 < px(0.01)
         );
         for pair in initial.windows(2) {
-            assert_eq!(pair[1].left() - pair[0].right(), px(TAB_GAP));
+            assert_eq!(pair[1].center().x - pair[0].center().x, px(28.));
         }
         for selected in [1, 2, 3, 0] {
             vcx.simulate_click(initial[selected].center(), gpui::Modifiers::default());
@@ -2123,11 +1254,17 @@ mod tests {
             assert_eq!(workspace.read_with(vcx, |w, _| w.active), selected);
             for (i, selector) in selectors.iter().enumerate() {
                 let tab = vcx.debug_bounds(*selector).unwrap();
-                assert!((tab.left() - initial[i].left()).abs() <= px(12.01));
+                assert_eq!(tab, initial[i]);
+                if i == selected {
+                    assert_eq!(
+                        vcx.debug_bounds("tab-focus").unwrap().center().x,
+                        tab.center().x
+                    );
+                }
                 let panel = vcx
                     .debug_bounds(["panel-0", "panel-1", "panel-2", "panel-3"][i])
                     .unwrap();
-                assert_eq!(tab.bottom() + px(TAB_FLOAT_GAP), panel.top());
+                assert_eq!(tab.bottom() + px(6.), panel.top());
             }
         }
     }
@@ -2161,19 +1298,21 @@ mod tests {
                     w.resolve_camera_target(1200.0);
                     let _ = w.render_workspace_bar(1200.0, false, 0.0, window, cx);
                     assert_eq!(w.slots.len(), 5, "surface is still fading");
-                    assert_eq!(w.live_tabs.tabs.len(), 4);
-                    assert!(!w.live_tabs.tabs.contains_key(&closed_id));
+                    assert_eq!(w.live_tabs.strip.keys.len(), 4);
+                    assert!(
+                        !w.live_tabs
+                            .strip
+                            .keys
+                            .iter()
+                            .any(|(id, _)| *id == closed_id)
+                    );
                     assert!(w.live_tabs.hit_targets.iter().all(|(i, _)| *i != initial));
                     assert!(
                         w.camera_target[0] <= before_camera + 0.01,
                         "closing must not pan right toward the successor's old position"
                     );
-                    let targets: HashMap<_, _> = w
-                        .live_tabs
-                        .tabs
-                        .iter()
-                        .map(|(id, tab)| (*id, tab.target))
-                        .collect();
+                    let targets = w.live_tabs.strip.slots.clone();
+                    let keys = w.live_tabs.strip.keys.clone();
                     let camera = w.camera_target[0];
                     w.remove_finished_closing_panels(
                         Instant::now() + Duration::from_secs(61),
@@ -2184,9 +1323,8 @@ mod tests {
                     let _ = w.render_workspace_bar(1200.0, false, 0.0, window, cx);
                     assert_eq!(w.slots.len(), 4);
                     assert_eq!(w.camera_target[0], camera, "no second camera move");
-                    for (id, tab) in &w.live_tabs.tabs {
-                        assert_eq!(tab.target, targets[id], "no second tab move");
-                    }
+                    assert_eq!(w.live_tabs.strip.keys, keys);
+                    assert_eq!(w.live_tabs.strip.slots, targets, "no second tab move");
                     assert!(!w.slots[w.active].closing);
                     assert!(
                         w.slots[w.active]
@@ -2216,8 +1354,8 @@ mod tests {
                 let _ = w.render_workspace_bar(1200.0, false, 0.0, window, cx);
                 assert_eq!(w.slots.len(), 1);
                 assert!(w.live_tabs.hit_targets.is_empty());
-                assert_eq!(w.live_tabs.tabs.len(), 1);
-                assert!(w.live_tabs.tabs.contains_key(&u64::MAX));
+                assert_eq!(w.live_tabs.strip.keys.len(), 1);
+                assert!(w.live_tabs.strip.keys.contains(&(u64::MAX, 0)));
                 assert!(w.focus_handle.is_focused(window));
             });
         });
@@ -2263,62 +1401,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn live_tabs_motion_expands_lifts_and_retargets_without_jumping() {
-        let now = Instant::now();
-        let duration = Duration::from_millis(150);
-        let layout = TabLayout::new(512.0, 12);
-        let targets = |selected| {
-            (0..12)
-                .map(|index| (index as u64, layout.geometry(index, selected)))
-                .collect::<Vec<_>>()
-        };
-        let mut motion = TabMotion::default();
-        let initial = motion.sample(&targets(0), 512.0, duration, now);
-        assert!(!motion.is_animating());
-        let start = motion.sample(&targets(5), 512.0, duration, now);
-        assert_eq!(initial, start);
-        assert!(motion.is_animating());
-        let middle = motion.sample(
-            &targets(5),
-            512.0,
-            duration,
-            now + Duration::from_millis(50),
-        );
-        assert!(middle[5].width > initial[5].width && middle[5].width < 208.0);
-        assert!(middle[5].height > TAB_HEIGHT - 4.0 && middle[5].height < TAB_HEIGHT);
-        assert!(middle[5].left < initial[5].left);
-        let reversal = motion.sample(
-            &targets(0),
-            512.0,
-            duration,
-            now + Duration::from_millis(50),
-        );
-        assert_eq!(middle, reversal);
-        let settled = motion.sample(
-            &targets(0),
-            512.0,
-            duration,
-            now + Duration::from_millis(250),
-        );
-        assert_eq!(settled, initial);
-        assert!(!motion.is_animating());
-        let reduced = motion.sample(&targets(5), 512.0, Duration::ZERO, now);
-        assert_eq!(reduced[5], layout.geometry(5, 5));
-        assert!(!motion.is_animating());
-        let smaller = TabLayout::new(192.0, 12);
-        let targets: Vec<_> = (0..12)
-            .map(|i| (i as u64, smaller.geometry(i, 5)))
-            .collect();
-        let resized = motion.sample(&targets, 192.0, duration, now);
-        assert!(!motion.is_animating());
-        assert!(
-            resized
-                .iter()
-                .all(|tab| tab.left >= 0.0 && tab.left + tab.width <= 192.001)
-        );
-    }
-
     #[gpui::test]
     fn live_tabs_switch_rows_and_stay_detached_from_panels(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
@@ -2334,9 +1416,11 @@ mod tests {
         let first = vcx.debug_bounds("live-session-tab-0").unwrap();
         let other = vcx.debug_bounds("live-session-tab-2").unwrap();
         assert_eq!(first.bottom(), other.bottom());
-        assert_eq!(first.size.height - other.size.height, px(4.0));
+        assert_eq!(first.size.height, px(24.));
+        assert_eq!(first.size.height, other.size.height);
+        assert_eq!(first.size.width, 2. * other.size.width);
         assert_eq!(
-            first.bottom() + px(TAB_FLOAT_GAP),
+            first.bottom() + px(6.),
             vcx.debug_bounds("panel-0").unwrap().top()
         );
         assert!(vcx.debug_bounds("workspace-bar").is_none());
@@ -2389,7 +1473,7 @@ mod tests {
         vcx.run_until_parked();
         assert_eq!(
             vcx.debug_bounds("live-session-tab-11").unwrap().size.width,
-            px(TabLayout::grouped(f32::from(track.size.width), &[0; 12], 11)[11].width)
+            px(6.)
         );
         vcx.simulate_keystrokes("super-u");
         vcx.run_until_parked();
@@ -2407,14 +1491,17 @@ mod tests {
         vcx.simulate_mouse_move(slot.center(), None, gpui::Modifiers::default());
         vcx.run_until_parked();
         workspace.update(vcx, |w, cx| {
-            assert_eq!(w.live_tabs.hovered, Some(w.slots[0].panel.entity_id().as_u64()));
+            assert_eq!(
+                w.live_tabs.hovered,
+                Some(w.slots[0].panel.entity_id().as_u64())
+            );
             w.live_tabs.settle();
             cx.notify();
         });
         vcx.run_until_parked();
         vcx.executor().advance_clock(Duration::from_secs(1));
         vcx.run_until_parked();
-        // The tab expands in place. Only its action buttons have tooltips.
+        // Titles appear below the stroke. Only the action buttons have tooltips.
         assert!(vcx.debug_bounds("live-session-tab-tooltip").is_none());
         let close = vcx.debug_bounds("close-session-button-0").unwrap();
         vcx.simulate_mouse_move(close.center(), None, gpui::Modifiers::default());
@@ -2436,7 +1523,7 @@ mod tests {
             });
             vcx.run_until_parked();
             let track = vcx.debug_bounds("live-session-tabs").unwrap();
-            // Crowded folders retain exposed edges inside the centered group.
+            // Every mark is inside its own hit target, including on compact windows.
             for index in 0..12 {
                 let tab = vcx
                     .debug_bounds(Box::leak(
@@ -2448,13 +1535,11 @@ mod tests {
                     tab.right() <= track.right() + px(1.),
                     "window={width} index={index} tab={tab:?} track={track:?}"
                 );
-                assert!(tab.size.width > px(0.) && tab.size.width <= px(208.));
-                assert!(
-                    vcx.debug_bounds(Box::leak(
-                        format!("live-session-tab-{index}-emoji").into_boxed_str()
-                    ))
-                    .is_some()
-                );
+                assert!(tab.size.width > px(0.) && tab.size.width <= px(6.));
+                let hit = vcx
+                    .debug_bounds(format!("live-session-tab-{index}-slot").leak())
+                    .unwrap();
+                assert!(hit.contains(&tab.center()));
             }
             let last = vcx.debug_bounds("live-session-tab-11").unwrap();
             let plus = vcx.debug_bounds("tab-new-session").unwrap();
@@ -2531,92 +1616,27 @@ mod tests {
         assert!(vcx.debug_bounds("live-session-tab-0-focused").is_some());
     }
 
-    #[test]
-    fn visible_unfocused_tabs_size_between_focused_and_offscreen() {
-        for available in [512.0, 1200.0] {
-            let tabs = TabLayout::grouped_visible(
-                available,
-                &[0, 0, 0, 0],
-                0,
-                &[true, true, false, false],
-            );
-            assert!(tabs[0].width > tabs[1].width);
-            assert!(tabs[1].width > tabs[2].width);
-            assert_eq!(tabs[2].width, tabs[3].width);
-            assert!(tabs[0].height > tabs[1].height);
-            assert!(tabs[1].height > tabs[2].height);
-            assert_eq!(tabs[2].height, tabs[3].height);
-        }
-    }
-
     #[gpui::test]
-    fn visible_unfocused_panel_tab_is_larger_than_offscreen_tabs(cx: &mut gpui::TestAppContext) {
-        let (_, vcx) = cx.add_window_view(|_, cx| {
-            let mut w = Workspace::for_test(learning::Coach::new(), cx);
-            w.show_sidebar = false;
-            for i in 0..4 {
-                w.push_test_panel(&format!("session-{i}"), cx);
-                w.slots[i].width_fraction = 0.5;
-                w.slots[i].animated_width = AnimatedValue::new(0.5, Duration::ZERO);
-            }
-            w.active = 0;
-            w
-        });
-        let handle = vcx.update(|window, _| window.window_handle());
-        vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
-        vcx.run_until_parked();
-        let focused = vcx.debug_bounds("live-session-tab-0").unwrap();
-        let on_screen = vcx.debug_bounds("live-session-tab-1").unwrap();
-        let off_screen = vcx.debug_bounds("live-session-tab-2").unwrap();
-        assert!(focused.size.width > on_screen.size.width);
-        assert!(on_screen.size.width > off_screen.size.width);
-        assert!(focused.size.height > on_screen.size.height);
-        assert!(on_screen.size.height > off_screen.size.height);
-    }
-
-    #[gpui::test]
-    fn tab_close_button_stays_attached_when_tab_pops_out(cx: &mut gpui::TestAppContext) {
+    fn changing_panel_width_does_not_reflow_the_strip(cx: &mut gpui::TestAppContext) {
         let (workspace, vcx) = cx.add_window_view(|_, cx| {
             let mut w = Workspace::for_test(learning::Coach::new(), cx);
-            w.show_sidebar = false;
-            for i in 0..6 {
-                w.push_test_panel(&format!("Session {i}"), cx);
+            for i in 0..5 {
+                w.push_test_panel(&format!("session-{i}"), cx);
             }
-            w.active = 0;
             w
         });
-        let handle = vcx.update(|window, _| window.window_handle());
-        vcx.simulate_window_resize(handle, gpui::size(px(1200.0), px(700.0)));
         vcx.run_until_parked();
-
-        // Unfocused shorter tab: close button stays inside its vertical bounds.
-        let tab = vcx.debug_bounds("live-session-tab-2").unwrap();
-        let close = vcx.debug_bounds("close-session-button-2").unwrap();
-        assert!(close.top() >= tab.top());
-        assert!(close.bottom() <= tab.bottom());
-        assert!((tab.right() - close.right()).abs() <= px(10.0));
-
-        // Hovering pops the tab out wider than its resting slot; the close button
-        // must move with the popped tab's right edge rather than staying on the slot.
-        let key = workspace.read_with(vcx, |w, _| w.slots[2].panel.entity_id().as_u64());
-        workspace.update(vcx, |w, cx| {
-            w.live_tabs.hovered = Some(key);
-            cx.notify();
-        });
-        vcx.run_until_parked();
-        // Snap the live_tabs tween to its target by re-rendering after settling.
-        workspace.update(vcx, |w, cx| {
-            w.live_tabs.tabs.clear();
-            cx.notify();
-        });
-        vcx.run_until_parked();
-
-        let popped_tab = vcx.debug_bounds("live-session-tab-2").unwrap();
-        let slot = vcx.debug_bounds("live-session-tab-2-slot").unwrap();
-        let popped_close = vcx.debug_bounds("close-session-button-2").unwrap();
-        assert!(popped_tab.right() > slot.right());
-        assert!((popped_tab.right() - popped_close.right()).abs() <= px(10.0));
-        assert!(popped_close.top() >= popped_tab.top());
-        assert!(popped_close.bottom() <= popped_tab.bottom());
+        let initial = workspace.read_with(vcx, |w, _| w.live_tabs.hit_targets.clone());
+        for fraction in [0.25, 0.5, 1.] {
+            workspace.update(vcx, |w, cx| {
+                for slot in &mut w.slots {
+                    slot.width_fraction = fraction;
+                }
+                w.camera_dirty.fill(true);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            workspace.read_with(vcx, |w, _| assert_eq!(w.live_tabs.hit_targets, initial));
+        }
     }
 }

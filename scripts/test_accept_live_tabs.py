@@ -15,38 +15,35 @@ class GroupedTabMeasurementTests(unittest.TestCase):
     def fixture(self):
         image = Image.new("RGB", (1440, 1000), (30, 30, 30))
         draw = ImageDraw.Draw(image)
-        groups = [(500, 587), (604, 995), (1012, 1099)]
         targets = []
-        for row, (left, right) in enumerate(groups):
-            draw.rectangle((left, 20, right, 47), fill=(50, 50, 50))
-            for position in range(2):
-                x = left + (right - left) * (position + .5) / 2
+        for row, pair in enumerate(((600, 614), (672, 700), (750, 764))):
+            for position, x in enumerate(pair):
                 targets.append((row * 2 + position, x - accept.CANVAS_LEFT))
-        x = round(targets[2][1] + accept.CANVAS_LEFT)
-        draw.line((x - 10, 16, x + 10, 16), fill=(160, 150, 140))
-        draw.rectangle((x - 10, 17, x + 10, 19), fill=(50, 50, 50))
+                width = 6 if row == 1 else 3
+                left = x - width // 2
+                draw.rounded_rectangle((left, 8, left + width - 1, 31), radius=2, fill=(135, 165, 190))
+        draw.rectangle((665, 34, 678, 35), fill=(220, 220, 220))
         navigation = {"active_row": 1, "focused_slot": 2, "tab_targets": targets,
                       "rows": [{"row": row, "panels": [{"slot": row * 2}, {"slot": row * 2 + 1}]}
                                for row in range(3)]}
         return image, navigation
 
-    def test_accepts_separated_compact_neighbors_and_thin_outline(self):
+    def test_accepts_compact_neighbors_and_moving_underline(self):
         image, nav = self.fixture()
         metrics = accept.measure_grouped_tabs(image, nav)
-        self.assertEqual(metrics["gaps"], [16, 16])
-        self.assertEqual(metrics["focused_outline_px"], 1)
+        self.assertEqual(metrics["gaps"], [58, 50])
+        self.assertEqual(metrics["focused_underline_px"], 2)
 
-    def test_rejects_heavy_top_stripe(self):
+    def test_rejects_multiple_focus_lines(self):
         image, nav = self.fixture()
-        x = round(dict(nav["tab_targets"])[2] + accept.CANVAS_LEFT)
-        ImageDraw.Draw(image).rectangle((x - 10, 16, x + 10, 19), fill=(160, 150, 140))
-        with self.assertRaisesRegex(AssertionError, "heavy tab top stripe"):
+        ImageDraw.Draw(image).rectangle((693, 34, 706, 35), fill=(220, 220, 220))
+        with self.assertRaisesRegex(AssertionError, "ambiguous focus"):
             accept.measure_grouped_tabs(image, nav)
 
-    def test_rejects_ungrouped_tabs(self):
+    def test_rejects_missing_mark(self):
         image, nav = self.fixture()
-        ImageDraw.Draw(image).rectangle((500, 27, 1099, 27), fill=(50, 50, 50))
-        with self.assertRaisesRegex(AssertionError, "three separated workspace groups"):
+        ImageDraw.Draw(image).rectangle((590, 8, 610, 31), fill=(30, 30, 30))
+        with self.assertRaisesRegex(AssertionError, "wrong ink width"):
             accept.measure_grouped_tabs(image, nav)
 
     def test_rejects_workspaces_on_wrong_sides(self):
@@ -59,7 +56,7 @@ class GroupedTabMeasurementTests(unittest.TestCase):
     def test_rejects_neighbor_dominating_active_workspace(self):
         image, nav = self.fixture()
         nav["active_row"] = 0
-        with self.assertRaisesRegex(AssertionError, "current workspace must dominate"):
+        with self.assertRaisesRegex(AssertionError, "wrong workspace pitch"):
             accept.measure_grouped_tabs(image, nav)
 
 

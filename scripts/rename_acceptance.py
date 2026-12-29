@@ -13,8 +13,7 @@ import json
 import shutil
 
 from default_directory_acceptance import NativeUI
-from fresh_session_acceptance import composer_bounds
-from model_picker_acceptance import normalized, phrase_bounds
+from model_picker_acceptance import composer_bounds, normalized, phrase_bounds
 
 
 DRAFT = "Keep this composer draft safe"
@@ -83,7 +82,7 @@ def verify(output, env, root):
 
         stage = "native-button-opens"
         from tab_actions_acceptance import hover_actions
-        button, _ = hover_actions(ui)
+        button, _, _ = hover_actions(ui)
         ui.click(button)
         opened("rename-button-dialog")
         record(stage)

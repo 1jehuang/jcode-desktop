@@ -30,6 +30,11 @@ fn setup(
 }
 
 fn click(vcx: &mut gpui::VisualTestContext, selector: &'static str) {
+    if selector == "rename-session-button" && vcx.debug_bounds(selector).is_none() {
+        let tab = vcx.debug_bounds("live-session-tab-0").unwrap();
+        vcx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+        vcx.run_until_parked();
+    }
     let bounds = vcx.debug_bounds(selector).expect(selector);
     vcx.simulate_click(bounds.center(), gpui::Modifiers::default());
     vcx.run_until_parked();
@@ -254,6 +259,9 @@ fn rename_button_stays_clickable_without_squeezing_compact_tabs(cx: &mut gpui::T
     for width in [1440.0, 640.0, 420.0, 360.0] {
         vcx.simulate_window_resize(handle, gpui::size(px(width), px(700.0)));
         vcx.run_until_parked();
+        let tab = vcx.debug_bounds("live-session-tab-0").unwrap();
+        vcx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
+        vcx.run_until_parked();
         let button = vcx.debug_bounds("rename-session-button");
         let fps = vcx
             .debug_bounds("fps-counter")
@@ -261,16 +269,11 @@ fn rename_button_stays_clickable_without_squeezing_compact_tabs(cx: &mut gpui::T
             .unwrap();
         let tabs = vcx.debug_bounds("live-session-tabs").unwrap();
         assert!(tabs.size.width > px(0.0), "width={width}");
-        if let Some(button) = button {
-            let tab = vcx.debug_bounds("live-session-tab-0").unwrap();
-            assert!(button.left() >= tab.left() && button.right() <= tab.right());
-            assert!(button.left() >= fps.right());
-            click(vcx, "rename-session-button");
-        } else {
-            // Tiny exposed tabs keep their label and use the keyboard action.
-            vcx.simulate_keystrokes("f2");
-            vcx.run_until_parked();
-        }
+        let button = button.expect("hover must offer rename at all supported widths");
+        assert!(button.left() >= tabs.left() && button.right() <= tabs.right());
+        assert!(button.left() >= fps.right());
+        assert!(button.top() >= tab.bottom());
+        click(vcx, "rename-session-button");
         assert!(workspace.read_with(vcx, |w, _| w.rename_editor.is_some()));
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
