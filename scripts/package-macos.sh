@@ -91,7 +91,7 @@ for target in "${TARGETS[@]}"; do
 done
 
 rm -rf "$APP" "$DMG_ROOT"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks" "$OUT/icon.iconset"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 PLIST_ARGS=(
   --template "$ROOT/packaging/macos/Info.plist.in"
   --output "$APP/Contents/Info.plist"
@@ -117,13 +117,9 @@ for bin in "${BINS[@]}"; do
   chmod 755 "$APP/Contents/MacOS/$bin"
 done
 
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$ROOT/assets/app-icon/icon-1024.png" --out "$OUT/icon.iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z "$double" "$double" "$ROOT/assets/app-icon/icon-1024.png" --out "$OUT/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$OUT/icon.iconset" -o "$APP/Contents/Resources/Jcode.icns"
-rm -rf "$OUT/icon.iconset"
+# Prebuilt from the ink brand SVGs by scripts/gen-macos-app-icon.py: the mark on
+# a paper plate, with the favicon trace at 64 px and below.
+cp "$ROOT/assets/app-icon/Jcode.icns" "$APP/Contents/Resources/Jcode.icns"
 
 # Use the hardened runtime without broad exceptions. The explicit empty
 # entitlement set makes accidental privilege additions visible in review and in
