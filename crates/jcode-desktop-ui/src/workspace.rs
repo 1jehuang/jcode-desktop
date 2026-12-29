@@ -68,6 +68,9 @@ mod sidebar_edits;
 mod sidebar_gesture;
 #[path = "sidebar_projects.rs"]
 mod sidebar_projects;
+#[cfg(has_session_deletion)]
+#[path = "desktop_history_lock.rs"]
+mod desktop_history_lock;
 #[path = "sidebar_selection.rs"]
 mod sidebar_selection;
 #[path = "sidebar_swarm.rs"]
@@ -649,6 +652,9 @@ pub struct WorkspaceSnapshot {
     /// False for old snapshots or a checkpoint taken before history arrived.
     #[serde(default)]
     sidebar_past_persisted: bool,
+    /// Older snapshots could mark unloaded history as persisted.
+    #[serde(default)]
+    sidebar_empty_past_valid: bool,
     #[serde(default)]
     sidebar_view: SidebarView,
     #[serde(default)]
@@ -844,6 +850,10 @@ pub struct Workspace {
     sidebar_closed_sessions: HashSet<String>,
     /// Rebuild missing history once, not on every background catalog poll.
     seed_sidebar_past: bool,
+    #[cfg(has_session_deletion)]
+    history_reader: Option<std::sync::Arc<desktop_history_lock::Reader>>,
+    deleted_sessions: HashSet<String>,
+    catalog_generation: u64,
     /// Sessions the shared daemon is running a turn for right now, from its
     /// streaming markers, with the sidebar mark shown while no panel is open.
     /// Marks persist across polls so the orb animates instead of restarting.
@@ -928,6 +938,8 @@ impl Workspace {
     ) -> Self {
         crate::input::bind_keys(cx);
         crate::init_harness();
+        #[cfg(has_session_deletion)]
+        let history_reader = harness::jcode_home().and_then(|home| desktop_history_lock::Reader::open(&home).ok());
         let accounts_feed = accounts::spawn();
         let launch = snapshot
             .as_ref()
@@ -1179,8 +1191,12 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
+            #[cfg(has_session_deletion)]
+            history_reader,
             // Normal quit removes the crash checkpoint. A cold launch (also
             // Finder/Sparkle after an update) must not depend on that file.
+            deleted_sessions: HashSet::new(),
+            catalog_generation: 0,
             seed_sidebar_past: launch_mode == jcode_desktop_api::LaunchMode::Workspace,
             daemon_running: HashMap::new(),
             pinned_working_dir: crate::config::get().workspace.pinned_working_dir.clone(),
@@ -1577,6 +1593,10 @@ impl Workspace {
             coach_display_hint: None,
             sessions: Vec::new(),
             sidebar_closed_sessions: HashSet::new(),
+            #[cfg(has_session_deletion)]
+            history_reader: None,
+            deleted_sessions: HashSet::new(),
+            catalog_generation: 0,
             seed_sidebar_past: false,
             daemon_running: HashMap::new(),
             pinned_working_dir: None,
@@ -1724,6 +1744,7 @@ impl Workspace {
             // restores the same window, so it must survive persistence too.
             sidebar_closed_sessions: self.sidebar_closed_sessions.clone(),
             sidebar_past_persisted: !self.seed_sidebar_past,
+            sidebar_empty_past_valid: !self.seed_sidebar_past,
             sidebar_view: self.sidebar_view,
             tutorial_page: self.tutorial_page,
             slots: slots
@@ -1768,7 +1789,9 @@ impl Workspace {
         // had never loaded. Standalone and sidebar-free windows stay isolated.
         self.seed_sidebar_past = jcode_desktop_api::LaunchMode::from_args(&self.launch.args)
             == jcode_desktop_api::LaunchMode::Workspace
-            && (!snapshot.sidebar_past_persisted || snapshot.sidebar_closed_sessions.is_empty());
+            && (!snapshot.sidebar_past_persisted
+                || (!snapshot.sidebar_empty_past_valid
+                    && snapshot.sidebar_closed_sessions.is_empty()));
         self.sidebar_closed_sessions = snapshot.sidebar_closed_sessions;
         self.sidebar_view = snapshot.sidebar_view;
         self.tutorial_page = snapshot.tutorial_page.min(2);
@@ -2145,6 +2168,8 @@ impl Workspace {
     /// sidebar and every open panel for no user-visible result.
     fn apply(&mut self, mut update: Update, cx: &mut Context<Self>) -> bool {
         if let Update::Sessions { sessions } = &mut update {
+            // A catalog request started before deletion may finish afterwards.
+            sessions.retain(|s| !self.deleted_sessions.contains(&s.session_id));
             // A desktop window can disappear while its daemon-owned sessions keep
             // running. Those panels are restored from the workspace snapshot before
             // the asynchronous session catalog arrives. Older runtimes and bounded
@@ -2298,6 +2323,8 @@ impl Workspace {
                     }
                 }
                 self.sessions = sessions;
+                self.catalog_generation = self.catalog_generation.wrapping_add(1);
+                let generation = self.catalog_generation;
                 // Composer examples come from todos left in closed sessions.
                 // Reading every todo file belongs off the UI thread, and unit
                 // tests must not pick up the developer's own sessions.
@@ -2313,8 +2340,11 @@ impl Workspace {
                                 (crate::example_prompts::load(&sessions), todos)
                             })
                             .await;
-                        cx.update(|cx| crate::example_prompts::set(prompts, cx));
                         let _ = this.update(cx, |this, cx| {
+                            if this.catalog_generation != generation {
+                                return;
+                            }
+                            crate::example_prompts::set(prompts, cx);
                             if this.sidebar_todo_progress != todos {
                                 this.sidebar_todo_progress = todos;
                                 cx.notify();
@@ -2767,6 +2797,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if sidebar_selection::deleting(&session.session_id) {
+            return;
+        }
         let index = self
             .slots
             .iter()
@@ -6028,7 +6061,21 @@ impl Workspace {
             .collect::<Vec<_>>();
         // All visible gesture handlers share the same immutable render-time order.
         let selection_order = std::rc::Rc::new(selection_order);
-        self.sidebar_selection.retain(&selection_order);
+        let past_order = std::rc::Rc::new(
+            ordered_sessions
+                .iter()
+                .filter(|row| {
+                    !row.live && !row.collapsed && sidebar_selection::eligible(&row.session)
+                })
+                .map(|row| row.session.session_id.clone())
+                .collect::<Vec<_>>(),
+        );
+        let order = if self.sidebar_selection.past {
+            &past_order
+        } else {
+            &selection_order
+        };
+        self.sidebar_selection.retain(order);
         // Keep only visible rows (plus a small overscan) in GPUI's layout and
         // text-shaping work. Hover invalidates this view, so eagerly building
         // all history rows here makes pointer latency scale with history size.
@@ -6111,7 +6158,11 @@ impl Workspace {
                             .rounded_md()
                             .bg(Theme::global().ACCENT_DIM)
                             .cursor_pointer()
-                            .child("Close selected")
+                            .child(if self.sidebar_selection.past {
+                                "Delete selected…"
+                            } else {
+                                "Close selected"
+                            })
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
@@ -6123,7 +6174,11 @@ impl Workspace {
                                         .filter(|s| this.sidebar_selection.contains(&s.session_id))
                                         .map(|s| s.session_id.clone())
                                         .collect();
-                                    this.close_sidebar_sessions(ids, window, cx);
+                                    if this.sidebar_selection.past {
+                                        this.confirm_delete_past(ids, window, cx);
+                                    } else {
+                                        this.close_sidebar_sessions(ids, window, cx);
+                                    }
                                 }),
                             ),
                     ),
@@ -6221,7 +6276,7 @@ impl Workspace {
                                 None => this.daemon_running_mark(&session.session_id),
                             };
 
-                            let group_selected = is_open && this.sidebar_selection.contains(&session.session_id);
+                            let group_selected = this.sidebar_selection.contains(&session.session_id);
                             let (agent_total, agent_working) = row.agents;
                             let under_checkout = checkout_rows[row.project];
                             let close_id = session.session_id.clone();
@@ -6229,7 +6284,9 @@ impl Workspace {
                             let pinned = session.saved;
                             let release_id = session.session_id.clone();
                             let release_out_id = session.session_id.clone();
-                            let selection_order = selection_order.clone();
+                            let selection_order = if is_open { selection_order.clone() } else { past_order.clone() };
+                            let can_delete = !live && sidebar_selection::eligible(session);
+                            let delete_id = session.session_id.clone();
                             let hovered = this.sidebar_hovered_session.as_deref() == Some(session.session_id.as_str());
                             let working = activity.is_some();
                             let hover_id = session.session_id.clone();
@@ -6248,6 +6305,18 @@ impl Workspace {
                             list = list.child(
                                 div()
                                     .id(("sidebar-session", sidebar_index))
+                                    .when(can_delete, |row| {
+                                        row.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                            let ids = if this.sidebar_selection.past && this.sidebar_selection.contains(&delete_id) {
+                                                this.sidebar_selection.ids.iter().cloned().collect()
+                                            } else {
+                                                vec![delete_id.clone()]
+                                            };
+                                            this.confirm_delete_past(ids, window, cx);
+                                        }))
+                                    })
                                     .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                                         let current = this.sidebar_hovered_session.as_deref() == Some(hover_id.as_str());
                                         if *hovering && !current {
@@ -6371,7 +6440,7 @@ impl Workspace {
                                             // Idle rows keep the pin visible when pinned. Hovering
                                             // swaps any spinner for the pin and close actions, so the
                                             // title can use the full width the rest of the time.
-                                            .when(hovered || (pinned && !working), |row| row
+                                            .when((hovered || (pinned && !working)) && !sidebar_selection::deleting(&pin_id), |row| row
                                                 // Pinning is /save: pinned sessions sort to the top.
                                                 .child(
                                                     div()
@@ -10185,6 +10254,7 @@ mod tests {
             launch: None,
             sidebar_closed_sessions: HashSet::new(),
             sidebar_past_persisted: true,
+            sidebar_empty_past_valid: false,
             format_version: SNAPSHOT_FORMAT_VERSION,
             resume: resume::Snapshot::Closed,
             side_panel_snapshots: HashMap::new(),
@@ -10420,6 +10490,7 @@ mod tests {
                     launch: None,
                     sidebar_closed_sessions: HashSet::new(),
                     sidebar_past_persisted: true,
+                    sidebar_empty_past_valid: false,
                     format_version: SNAPSHOT_FORMAT_VERSION,
                     resume: resume::Snapshot::Closed,
                     side_panel_snapshots: HashMap::new(),

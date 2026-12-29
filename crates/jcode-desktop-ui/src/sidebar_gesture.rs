@@ -115,14 +115,22 @@ impl Workspace {
                 self.close_sidebar_sessions(vec![pending.session.session_id], window, cx)
             }
             Outcome::Click => {
-                if pending.is_open {
+                let selecting = modifiers.shift || modifiers.control || modifiers.platform;
+                if pending.is_open
+                    || (selecting && pending.order.contains(&pending.session.session_id))
+                {
+                    let past = !pending.is_open;
+                    if self.sidebar_selection.past != past {
+                        self.sidebar_selection = Default::default();
+                    }
+                    self.sidebar_selection.past = past;
                     self.sidebar_selection.click(
                         &pending.session.session_id,
                         &pending.order,
                         modifiers.shift,
                         modifiers.control || modifiers.platform,
                     );
-                    if modifiers.shift || modifiers.control || modifiers.platform {
+                    if selecting {
                         cx.notify();
                         return;
                     }

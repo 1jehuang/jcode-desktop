@@ -114,6 +114,7 @@ impl Workspace {
                         .filter(|session| {
                             !session.archived
                                 && &session.session_id != source_id
+                                && !sidebar_selection::deleting(&session.session_id)
                                 && matches!(session.status.as_str(), "idle" | "completed" | "done")
                         })
                         .max_by_key(|session| session.updated_at_ms)
