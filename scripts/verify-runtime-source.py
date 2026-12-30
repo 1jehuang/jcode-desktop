@@ -21,6 +21,9 @@ API_REQUIREMENTS = {
         r"pub\s+tool\s*:\s*Option<HistoryTool>",
         r"\bPeerUserMessage\s*\{",
         r"\bSoftInterruptInjected\s*\{[^}]*\bcontent\s*:\s*Option<String>",
+        r"\bMobileSessionCloseRequested\s*\{"
+        r"(?=[^}]*\bsession_id\s*:\s*String\s*[,}])"
+        r"[^}]*\bexpires_at_ms\s*:\s*u64\s*[,}]",
     ),
     "crates/jcode-sdk/src/local_bridge.rs": (r"pub\s+fn\s+connect_to_daemon\s*\(",),
     "crates/jcode-sdk/src/client.rs": (

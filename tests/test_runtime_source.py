@@ -13,7 +13,7 @@ SPEC.loader.exec_module(RUNTIME)
 
 
 class RuntimeSourceTests(unittest.TestCase):
-    def sources(self):
+    def sources(self, close_event='MobileSessionCloseRequested { session_id: String, expires_at_ms: u64 }'):
         sources = {'Cargo.toml': '', 'crates/jcode-build-meta/Cargo.toml': ''}
         # Different Desktop crates request different features of the same SDK.
         requested = {}
@@ -26,7 +26,7 @@ class RuntimeSourceTests(unittest.TestCase):
             'crates/jcode-harness-api/src/events.rs': (
                 'pub user_connected: bool\naccount_label: Option<String>\neffective_budget: Option<usize>\n'
                 'pub struct HistoryTool {\npub tool: Option<HistoryTool>\nPeerUserMessage {\n'
-                'SoftInterruptInjected { content: Option<String> }'
+                'SoftInterruptInjected { content: Option<String> }\n' + close_event
             ),
             'crates/jcode-sdk/src/client.rs': ('pub supports_inline_html: bool\npub supports_user_response: bool\n'
                                                 'pub fn runtime_command(\npub fn history_snapshot('),
@@ -77,6 +77,25 @@ class RuntimeSourceTests(unittest.TestCase):
                 sources[path] = sources[path].replace(field, '')
                 with self.assertRaisesRegex(ValueError, 'Missing required runtime API'):
                     RUNTIME.verify(ROOT, sources.__getitem__)
+
+    def test_mobile_session_close_allows_reordered_fields(self):
+        event = 'MobileSessionCloseRequested {\nexpires_at_ms: u64,\nsession_id: String,\n}'
+        RUNTIME.verify(ROOT, self.sources(event).__getitem__)
+
+    def test_mobile_session_close_requires_both_typed_fields_in_one_variant(self):
+        for event in (
+            '',
+            'MobileSessionCloseRequested { session_id: String }',
+            'MobileSessionCloseRequested { expires_at_ms: u64 }',
+            'MobileSessionCloseRequested { session_id: StringId, expires_at_ms: u64 }',
+            'MobileSessionCloseRequested { session_id: String, expires_at_ms: i64 }',
+            'MobileSessionCloseRequested { session_id: String }, Other { expires_at_ms: u64 }',
+            'MobileSessionCloseRequested { expires_at_ms: u64 }, '
+            'MobileSessionCloseRequested { session_id: String }',
+        ):
+            with self.subTest(event=event):
+                with self.assertRaisesRegex(ValueError, 'MobileSessionCloseRequested'):
+                    RUNTIME.verify(ROOT, self.sources(event).__getitem__)
 
     def test_missing_capture_feature_fails(self):
         sources = self.sources()

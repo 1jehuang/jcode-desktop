@@ -8,7 +8,7 @@ on:
     inputs:
       jcode_ref:
         description: "1jehuang/jcode ref providing the SDK path dependencies"
-        default: dcb0887ac14f0c9206258fd26166572436938764
+        default: 029c31f849dd07aad9d371d80acfcb09d1ba1b7d
       filter:
         description: "cargo test filter for the Desktop UI crate (empty = all)"
         default: ""
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: 1jehuang/jcode
-          ref: ${{ inputs.jcode_ref || 'dcb0887ac14f0c9206258fd26166572436938764' }}
+          ref: ${{ inputs.jcode_ref || '029c31f849dd07aad9d371d80acfcb09d1ba1b7d' }}
           path: jcode
           submodules: recursive
       - name: Verify runtime source compatibility

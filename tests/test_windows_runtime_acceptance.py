@@ -52,6 +52,39 @@ class WindowsRuntimeAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Unexpected API version'):
             api.request('ping', 'pong')
 
+    def test_context_retries_only_an_explicit_busy_refusal(self):
+        busy = dict(v=1, ev='error', code='internal', message=NATIVE.CONTEXT_BUSY)
+        api = self.client(iter([dict(busy, reply_to=1), dict(v=1, reply_to=2, ev='ok')]))
+        with patch.object(NATIVE.time, 'sleep') as sleep:
+            NATIVE.persist_context(api, 's')
+        sleep.assert_called_once_with(1)
+        sends = [json.loads(line) for line in api.file.getvalue().splitlines()]
+        self.assertEqual([frame['id'] for frame in sends], [1, 2])
+        self.assertTrue(all(frame['no_reply'] and frame['session_id'] == 's' for frame in sends))
+        api = self.client(iter(dict(busy, reply_to=i) for i in range(1, 4)))
+        with patch.object(NATIVE.time, 'sleep'), self.assertRaises(NATIVE.ContextBusy):
+            NATIVE.persist_context(api, 's')
+        self.assertEqual(api.sequence, 3)
+
+    def test_context_never_replays_an_ambiguous_or_other_failure(self):
+        busy = dict(v=1, ev='error', code='internal', message=NATIVE.CONTEXT_BUSY, reply_to=1)
+        for reply in (dict(busy, v=2), dict(busy, code='invalid_request'), dict(busy, message='save failed')):
+            api = self.client(iter([reply]))
+            with self.subTest(reply=reply), self.assertRaises(RuntimeError):
+                NATIVE.persist_context(api, 's')
+            self.assertEqual(api.sequence, 1)
+        api = self.client(iter([]))
+        with patch.object(api, 'receive', side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            NATIVE.persist_context(api, 's')
+        self.assertEqual(api.sequence, 1)
+
+    def test_context_must_be_persisted_exactly_once_on_target_session(self):
+        row = dict(role='user', content=NATIVE.CONTEXT)
+        NATIVE.verify_context(dict(session_id='s', messages=[row]), 's')
+        for session, rows in [('other', [row]), ('s', []), ('s', [row, row]), ('s', [dict(row, role='assistant')])]:
+            with self.subTest(session=session, rows=rows), self.assertRaises(AssertionError):
+                NATIVE.verify_context(dict(session_id=session, messages=rows), 's')
+
     def test_hello_negotiates_version_and_real_client(self):
         api = self.client(iter([{'v': 1, 'reply_to': 1, 'ev': 'hello_ok',
                                 'capabilities': ['session_connections']}]))
@@ -197,7 +230,7 @@ class WindowsRuntimeAcceptanceTests(unittest.TestCase):
                         raise RuntimeError('observer API is not attached')
                     if fail_history:
                         raise RuntimeError('primary history failure')
-                    return {'messages': ['Windows native acceptance']}
+                    return {'session_id': 'real-session', 'messages': [{'role': 'user', 'content': NATIVE.CONTEXT}]}
                 return {'ev': expected}
         def stop(pid):
             state['bridge'] = 21

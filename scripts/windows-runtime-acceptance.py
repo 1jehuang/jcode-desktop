@@ -19,6 +19,33 @@ import time
 import traceback
 
 
+CONTEXT = "Windows native acceptance: persisted context, no provider call."
+CONTEXT_BUSY = ("Cannot handle context_message while the session is busy. "
+                "Try again after the current turn finishes.")
+
+
+class ContextBusy(RuntimeError):
+    """The daemon explicitly rejected the context write before persisting it."""
+
+
+def persist_context(api, session_id):
+    # The initial model catalog request can briefly own the agent lock. Only
+    # its definitive busy rejection is safe to retry, never a lost reply.
+    for attempt in range(3):
+        try:
+            return api.request("send_message", "ok", session_id=session_id, content=CONTEXT, no_reply=True)
+        except ContextBusy:
+            if attempt == 2:
+                raise
+            time.sleep(1)
+
+
+def verify_context(history, session_id):
+    copies = sum(row.get("role") == "user" and row.get("content") == CONTEXT for row in history["messages"])
+    if history.get("session_id") != session_id or copies != 1:
+        raise AssertionError(f"Expected exactly one persisted context message in {session_id}, got {history}")
+
+
 def pipe_name(path):
     """Match jcode-transport's Windows endpoint naming, including its hash."""
     stem = re.sub(r"[^A-Za-z0-9_-]", "", PureWindowsPath(path).stem)[:32] or "jcode"
@@ -93,10 +120,13 @@ class Api:
             reply = self.receive(deadline)
             if reply.get("reply_to") != self.sequence:
                 continue
-            if reply.get("ev") != expected:
-                raise RuntimeError(f"{req}: expected {expected}, received {reply}")
             if reply.get("v") != 1:
                 raise RuntimeError(f"Unexpected API version: {reply}")
+            if (req == "send_message" and fields.get("no_reply") is True and reply.get("ev") == "error"
+                    and reply.get("code") == "internal" and reply.get("message") == CONTEXT_BUSY):
+                raise ContextBusy(CONTEXT_BUSY)
+            if reply.get("ev") != expected:
+                raise RuntimeError(f"{req}: expected {expected}, received {reply}")
             return reply
 
     def hello(self):
@@ -253,11 +283,9 @@ def run(package, output, timeout):
             raise AssertionError(f"Session ignored Unicode working directory: {session}")
         passed("create and attach real session in Unicode workspace", session=session)
         api.request("get_history", "history", session_id=session_id)
-        api.request("send_message", "ok", session_id=session_id,
-                    content="Windows native acceptance: persisted context, no provider call.", no_reply=True)
+        persist_context(api, session_id)
         history = api.request("get_history", "history", session_id=session_id)
-        if "Windows native acceptance" not in json.dumps(history):
-            raise AssertionError(f"Context message not persisted: {history}")
+        verify_context(history, session_id)
         passed("persist context and fetch real history without credentials")
         api.request("detach_session", "ok", session_id=session_id)
         api.close()
@@ -308,8 +336,7 @@ def run(package, output, timeout):
         passed("Desktop UI reconnects after bridge termination", session=attached)
         api.request("attach_session", "attached", session_id=session_id)
         recovered = api.request("get_history", "history", session_id=session_id)
-        if "Windows native acceptance" not in json.dumps(recovered):
-            raise AssertionError("History lost during bridge recovery")
+        verify_context(recovered, session_id)
         passed("Desktop automatically revives bridge, preserving daemon and history", bridge=new_bridge)
         api.request("detach_session", "ok", session_id=session_id)
         api.close()
@@ -325,8 +352,7 @@ def run(package, output, timeout):
         passed("Desktop UI attaches to requested session on warm relaunch", session=attached)
         api.request("attach_session", "attached", session_id=session_id)
         history = api.request("get_history", "history", session_id=session_id)
-        if "Windows native acceptance" not in json.dumps(history):
-            raise AssertionError("History missing after Desktop UI warm relaunch")
+        verify_context(history, session_id)
         api.request("detach_session", "ok", session_id=session_id)
         if app.poll() is not None:
             raise AssertionError(f"Desktop exited during warm session verification: {app.returncode}")

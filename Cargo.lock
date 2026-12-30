@@ -4182,8 +4182,10 @@ dependencies = [
  "chrono",
  "jcode-env",
  "jcode-sys",
+ "jcode-tool-types",
  "libc",
  "rand 0.9.5",
+ "serde_json",
  "unicode-properties",
  "unicode-segmentation",
 ]
@@ -4739,6 +4741,7 @@ name = "jcode-sys"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustversion",
  "windows-sys 0.59.0",
 ]
 
